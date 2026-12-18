@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 392" width="960" height="392" role="img" aria-labelledby="title desc">
+  <title id="title">小蓝框的三个操作位置</title>
+  <desc id="desc">用手指拖动底边中间的短线可以向下加高，拖动右下角的弧形把手可以加宽或加高。点右上角恢复即可收起留白。</desc>
+  <defs>
+    <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse">
+      <circle cx="8" cy="8" r="1.2" fill="#b7cbe7"/>
+    </pattern>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="5" refY="3" orient="auto">
+      <path d="M0 0 6 3 0 6Z" fill="#2563eb"/>
+    </marker>
+  </defs>
+  <rect width="960" height="392" rx="20" fill="#f1f5fb"/>
+  <g font-family="system-ui, sans-serif" fill="#162b49">
+    <rect x="36" y="32" width="574" height="260" rx="14" fill="#fff"/>
+    <rect x="36" y="32" width="574" height="260" rx="14" fill="url(#dots)"/>
+    <rect x="37" y="33" width="389" height="137" rx="13" fill="#fff"/>
+    <text x="62" y="74" font-size="19" font-weight="bold">练习  04</text>
+    <text x="62" y="115" font-size="23">已知 f(x) = x² + 2x，求 f(3)。</text>
+    <path d="M326 129q40 -5 70 -1" stroke="#e8aa32" stroke-width="5" stroke-linecap="round" fill="none"/>
+    <g fill="#2159b5" font-size="26" font-family="Georgia,serif" font-style="italic">
+      <text x="86" y="216" transform="rotate(-3 86 216)">f(3) = 3² + 2 × 3</text>
+      <text x="143" y="252" transform="rotate(-3 143 252)">= 9 + 6 = 15</text>
+    </g>
+    <text x="463" y="126" font-size="18" fill="#4e7098">侧边批注</text>
+    <path d="M458 142h98m-98 20h74" stroke="#9db6d6" stroke-width="2" stroke-linecap="round"/>
+    <rect x="36" y="32" width="574" height="260" rx="14" stroke="#2563eb" stroke-dasharray="8 6" fill="none" stroke-width="2"/>
+    <rect x="528" y="44" width="68" height="34" rx="17" fill="#e4efff" stroke="#2563eb"/>
+    <text x="562" y="67" font-size="17" text-anchor="middle" fill="#174bb3">恢复</text>
+    <g fill="none" stroke="#2563eb" stroke-linecap="round">
+      <path d="M293 292h60 M584 292q26 0 26 -26" stroke-width="7"/>
+      <path d="M323 306v47" stroke-width="3" marker-end="url(#arrow)"/>
+      <path d="m615 300 39 39" stroke-width="3" marker-end="url(#arrow)"/>
+      <path d="M598 61h65 M620 276l46 -46" stroke-width="1.8"/>
+    </g>
+    <g font-size="22" font-weight="bold">
+      <text x="684" y="68">点「恢复」</text>
+      <text x="684" y="225">拖右下角</text>
+      <text x="56" y="352">向下拖底边短线</text>
+    </g>
+    <g fill="#4a607e" font-size="18">
+      <text x="684" y="100">收起这块区域的留白</text>
+      <text x="684" y="257">向右加宽，向下加高</text>
+      <text x="684" y="285">斜拖可同时调整两边</text>
+      <text x="365" y="351">给解题步骤留出空间</text>
+    </g>
+  </g>
+</svg>

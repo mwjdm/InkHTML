@@ -78,6 +78,9 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
     }
     private var velocityTracker: VelocityTracker? = null
     private var downWebScrollY: Int = 0
+    private var downCanvasX = 0f
+    private var pinchCanvasX = 0f
+    private var pinchScrollY = 0
 
     private val maxLeftMarginCss: Float = 560f
     private val maxRightMarginCss: Float = 840f
@@ -104,7 +107,6 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
     private var fingerMode = FingerGestureMode.UNDECIDED
     private var fingerDownX = 0f
     private var fingerDownY = 0f
-    private var fingerLastX = 0f
     private var fingerLastY = 0f
     private var startedInMargin = false
     private var anchorResizeActive = false
@@ -124,6 +126,8 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
 
     // Zero-flicker freeze snapshot held only during Chromium viewport snap (~80ms)
     private var freezeBitmap: Bitmap? = null
+    val awaitingZoomFrame: Boolean get() = freezeBitmap != null
+    private val nextGesture = ArrayDeque<MotionEvent>()
     private var isCapturingFreeze = false
     private val freezeDstRect = Rect()
     private val clearFreezeTimeoutRunnable = Runnable { clearFreezeSnapshot() }
@@ -134,6 +138,8 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
         webView.scrollTo(webView.scrollX, webView.scrollY)
         val liveScale = webView.readLiveScale().coerceAtLeast(0.1f)
         val paperLeftOnScreen = webView.left.toFloat() - extraPanX
+        pinchCanvasX = webView.scrollX + extraPanX
+        pinchScrollY = webView.scrollY
         pinchAnchorDocCssX = (webView.scrollX.toFloat() + focusX - paperLeftOnScreen) / liveScale
         pinchAnchorDocCssY = (webView.scrollY.toFloat() + focusY) / liveScale
         pinchStartFocusX = focusX
@@ -147,7 +153,7 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
-                if (::webView.isInitialized) {
+                if (::webView.isInitialized && !hasPinchAnchor) {
                     clearFreezeSnapshot()
                     lockPinchAnchor(detector.focusX, detector.focusY)
                 }
@@ -157,10 +163,8 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
             override fun onScale(detector: ScaleGestureDetector): Boolean {
                 val factor = detector.scaleFactor
                 if (!factor.isFinite() || factor <= 0f) return false
-                if (!pinchGestureActive) {
-                    lockPinchAnchor(detector.focusX, detector.focusY)
-                    pinchGestureActive = true
-                }
+                if (!hasPinchAnchor) lockPinchAnchor(detector.focusX, detector.focusY)
+                pinchGestureActive = true
                 val nextZ = (canvasZoom * factor).coerceIn(minCanvasZoom, maxCanvasZoom)
                 applyPinchPreview(nextZ, detector.focusX, detector.focusY)
                 return true
@@ -170,18 +174,20 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
                 commitPendingZoomIfNeeded()
             }
         }
-    )
+    ).apply { isQuickScaleEnabled = false }
 
     private fun applyPinchPreview(scale: Float, focusX: Float, focusY: Float) {
         val clamped = scale.coerceIn(minCanvasZoom, maxCanvasZoom)
         canvasZoom = if (abs(clamped - 1.0f) < 0.008f) 1.0f else clamped
         pinchLastFocusX = focusX
-        pinchLastFocusY = focusY
+        val horizontalPan = abs(canvasZoom - settledZoom) < 0.018f * settledZoom.coerceAtLeast(0.5f) &&
+            CanvasPan.horizontal(focusX - pinchStartFocusX, focusY - pinchStartFocusY)
+        pinchLastFocusY = if (horizontalPan) pinchStartFocusY else focusY
 
         if (::webView.isInitialized && ::inkOverlay.isInitialized && width > 0) {
             val ratio = (canvasZoom / settledZoom.coerceAtLeast(minCanvasZoom)).coerceIn(0.15f, 6.0f)
             val dx = focusX - pinchStartFocusX
-            val dy = focusY - pinchStartFocusY
+            val dy = pinchLastFocusY - pinchStartFocusY
 
             val paperLeftOnScreen = webView.left.toFloat() - extraPanX
             webView.pivotX = pinchStartFocusX - paperLeftOnScreen
@@ -228,6 +234,16 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
         if (old != null) {
             if (!old.isRecycled) old.recycle()
             invalidate()
+            // Finish the previous layout before sampling the next gesture's anchor.
+            // A replayed gesture may itself commit another zoom.
+            while (nextGesture.isNotEmpty() && !awaitingZoomFrame) {
+                val event = nextGesture.removeFirst()
+                try {
+                    if (isAttachedToWindow) handleWorkspaceEvent(event)
+                } finally {
+                    event.recycle()
+                }
+            }
         }
     }
 
@@ -257,10 +273,17 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
         val prevSettled = settledZoom
         val targetZ = canvasZoom
 
-        // Ignore micro-pinches (< 1.8%) so tiny accidental touches never disturb Chromium
+        // Ignore small changes in span, but commit the translation shown in preview.
         if (abs(targetZ - prevSettled) < 0.018f * prevSettled.coerceAtLeast(0.5f)) {
             canvasZoom = prevSettled
             resetPreviewTransforms()
+            val dx = focusX - pinchStartFocusX
+            val dy = focusY - pinchStartFocusY
+            if (hypot(dx, dy) > touchSlop) {
+                val y = if (CanvasPan.horizontal(dx, dy)) pinchScrollY
+                    else (pinchScrollY - dy).roundToInt().coerceIn(0, maxVerticalScrollPx())
+                panTo(pinchCanvasX - dx, y)
+            }
             invalidate()
             return
         }
@@ -268,13 +291,8 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
         // Freeze current visual frame while Chromium silently updates width, scale, and scroll
         captureFreezeSnapshot()
 
-        // Scale existing horizontal canvas pan smoothly with the zoom ratio
-        if (abs(extraPanX) > 0.5f) {
-            extraPanX = (extraPanX * (targetZ / prevSettled.coerceAtLeast(minCanvasZoom)))
-                .coerceIn(-maxLeftPanPx(), maxRightPanPx())
-            onExtraPanChanged?.invoke(extraPanX)
-        }
-
+        // The final margin is derived from the focal point after layout. Scaling
+        // the old margin here would count the translation a second time.
         val newWebW = applySettledLayout(targetZ)
         if (newWebW > 0) {
             onSettledZoomCommitted?.invoke(newWebW, targetZ, anchorCssX, anchorCssY, focusX, focusY)
@@ -373,6 +391,27 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
 
     private fun syncInkOverlayViewport(sx: Int, sy: Int, scale: Float) {
         inkOverlay.syncViewport(sx, sy, scale, extraPanX, currentPaperLeft(), currentPaperWidth())
+    }
+
+    fun restoreZoomFocus(docX: Float, docY: Float, focusX: Float, focusY: Float, scale: Float) {
+        val x = CanvasPan.focusOffset(docX, scale, focusX, currentPaperLeft())
+        val y = CanvasPan.focusOffset(docY, scale, focusY, 0f).roundToInt()
+        panTo(x, y.coerceIn(0, maxVerticalScrollPx()))
+    }
+
+    private fun panTo(x: Float, y: Int) {
+        val pan = CanvasPan.resolve(x, webView.maxHorizontalScrollPx(), maxLeftPanPx(), maxRightPanPx())
+        val changed = extraPanX != pan.margin
+        adjustingScrollForMargin = true
+        try {
+            extraPanX = pan.margin
+            webView.translationX = -extraPanX
+            webView.scrollTo(pan.scrollX, y)
+        } finally {
+            adjustingScrollForMargin = false
+        }
+        syncInkOverlayViewport(webView.scrollX, webView.scrollY, webView.currentScale)
+        if (changed) onExtraPanChanged?.invoke(extraPanX)
     }
 
     private fun reconcileMarginOnViewportChange(sx: Int, sy: Int, scale: Float) {
@@ -516,6 +555,21 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (awaitingZoomFrame && (nextGesture.isNotEmpty() ||
+                (event.actionMasked == MotionEvent.ACTION_DOWN && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER))) {
+            nextGesture.addLast(MotionEvent.obtain(event))
+            return true
+        }
+        return handleWorkspaceEvent(event)
+    }
+
+    override fun onDetachedFromWindow() {
+        while (nextGesture.isNotEmpty()) nextGesture.removeFirst().recycle()
+        clearFreezeSnapshot()
+        super.onDetachedFromWindow()
+    }
+
+    private fun handleWorkspaceEvent(event: MotionEvent): Boolean {
         if (!::webView.isInitialized || !::inkOverlay.isInitialized) {
             return super.dispatchTouchEvent(event)
         }
@@ -541,7 +595,25 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
                 hasPinchAnchor = false
                 isPinching = false
             }
+            if (event.pointerCount == 2 && event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                clearFreezeSnapshot()
+                lockPinchAnchor((event.getX(0) + event.getX(1)) / 2f, (event.getY(0) + event.getY(1)) / 2f)
+            }
             unifiedScaleDetector.onTouchEvent(event)
+            // Constant-span movement does not start Android's scale detector.
+            if (event.pointerCount == 2 && hasPinchAnchor && !unifiedScaleDetector.isInProgress &&
+                event.actionMasked == MotionEvent.ACTION_MOVE
+            ) {
+                val cx = (event.getX(0) + event.getX(1)) / 2f
+                val cy = (event.getY(0) + event.getY(1)) / 2f
+                if (pinchGestureActive || hypot(cx - pinchStartFocusX, cy - pinchStartFocusY) > touchSlop) {
+                    pinchGestureActive = true
+                    applyPinchPreview(settledZoom, cx, cy)
+                }
+            }
+            if (event.pointerCount == 2 && event.actionMasked == MotionEvent.ACTION_POINTER_UP && pinchGestureActive) {
+                commitPendingZoomIfNeeded()
+            }
             if (event.pointerCount >= 2) {
                 isPinching = true
                 if (!canvasScroller.isFinished) canvasScroller.abortAnimation()
@@ -560,7 +632,10 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
             }
         }
 
-        if (interactionMode == InteractionMode.BROWSE) {
+        val browsing = interactionMode == InteractionMode.BROWSE
+        if (browsing && (isStylusEvent || settledZoom <= 1f)) {
+            webViewHasActiveGesture = event.actionMasked != MotionEvent.ACTION_UP &&
+                event.actionMasked != MotionEvent.ACTION_CANCEL
             return dispatchToWebViewWithOffset(event)
         }
 
@@ -583,7 +658,7 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
         }
 
         // Finger drawing mode
-        if (stylusConfig.allowFingerDraw) {
+        if (!browsing && stylusConfig.allowFingerDraw) {
             cancelWebViewGestureIfNeeded(event)
             return inkOverlay.handleStylusTouch(event, forceEraser = false)
         }
@@ -594,12 +669,12 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
             if (!canvasScroller.isFinished) {
                 canvasScroller.abortAnimation()
             }
-            palmRejectedFingerActive = shouldRejectPalm(event, now, isInitialDown = true)
+            palmRejectedFingerActive = !browsing && shouldRejectPalm(event, now, isInitialDown = true)
             if (palmRejectedFingerActive) {
                 return true
             }
 
-            if (inkOverlay.tryHandleAnchorFrameFingerTouch(event)) {
+            if (!browsing && inkOverlay.tryHandleAnchorFrameFingerTouch(event)) {
                 anchorResizeActive = true
                 cancelWebViewGestureIfNeeded(event)
                 return true
@@ -608,11 +683,11 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
             recycleVelocityTracker()
             velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
             downWebScrollY = webView.scrollY
+            downCanvasX = webView.scrollX + extraPanX
 
             fingerMode = FingerGestureMode.UNDECIDED
             fingerDownX = event.x
             fingerDownY = event.y
-            fingerLastX = event.x
             fingerLastY = event.y
 
             val paperLeft = currentPaperLeft() - extraPanX
@@ -633,7 +708,7 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
             return true
         }
 
-        if (shouldRejectPalm(event, now, isInitialDown = false)) {
+        if (!browsing && shouldRejectPalm(event, now, isInitialDown = false)) {
             cancelWebViewGestureIfNeeded(event)
             recycleVelocityTracker()
             palmRejectedFingerActive = true
@@ -654,18 +729,16 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
 
         when (event.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
-                val dx = event.x - fingerLastX
                 val dy = event.y - fingerLastY
-                fingerLastX = event.x
                 fingerLastY = event.y
 
                 if (fingerMode == FingerGestureMode.UNDECIDED) {
                     val totalDx = event.x - fingerDownX
                     val totalDy = event.y - fingerDownY
                     if (hypot(totalDx, totalDy) > touchSlop) {
-                        if (abs(totalDx) > abs(totalDy) * 1.25f) {
+                        if (CanvasPan.horizontal(totalDx, totalDy)) {
                             val dir = if (totalDx < 0) 1 else -1
-                            val canMarginPan = startedInMargin ||
+                            val canMarginPan = settledZoom > 1f || startedInMargin ||
                                 abs(extraPanX) > 1f ||
                                 !webView.canPanWebHorizontally(dir)
                             if (canMarginPan) {
@@ -686,15 +759,8 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
 
                 when (fingerMode) {
                     FingerGestureMode.MARGIN_PAN -> {
-                        val minPan = if (webView.canPanWebHorizontally(-1)) 0f else -maxLeftPanPx()
-                        val maxPan = if (webView.canPanWebHorizontally(1)) 0f else maxRightPanPx()
-                        val nextPan = (extraPanX - dx).coerceIn(minPan, maxPan)
-                        if (abs(nextPan - extraPanX) > 0.1f) {
-                            extraPanX = nextPan
-                            webView.translationX = -extraPanX
-                            syncInkOverlayViewport(webView.scrollX, webView.scrollY, webView.currentScale)
-                            onExtraPanChanged?.invoke(extraPanX)
-                        }
+                        // Compute from DOWN, so rounding and edge crossings cannot accumulate drift.
+                        panTo(downCanvasX - (event.x - fingerDownX), downWebScrollY)
                         return true
                     }
                     FingerGestureMode.MARGIN_VERTICAL_SCROLL -> {
@@ -736,7 +802,13 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
 
                 // Main webpage vertical scroll: replace Chromium's slippery fling with our crisp damped fling
                 val mainPageScrolled = abs(webView.scrollY - downWebScrollY) >= 4
-                if (event.actionMasked == MotionEvent.ACTION_UP &&
+                if (prevMode == FingerGestureMode.WEBVIEW && settledZoom > 1f &&
+                    CanvasPan.horizontal(event.x - fingerDownX, event.y - fingerDownY)
+                ) {
+                    cancelWebViewGestureIfNeeded(event)
+                    return true
+                }
+                if (!browsing && event.actionMasked == MotionEvent.ACTION_UP &&
                     !startedInMargin &&
                     prevMode == FingerGestureMode.WEBVIEW &&
                     mainPageScrolled

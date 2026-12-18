@@ -476,6 +476,7 @@ class WebAnchorBridge(
 
         val BRIDGE_JS = """
             (function() {
+              var viewportSnap = 0;
               function reportViewport() {
                 try {
                   var w = (window.visualViewport && window.visualViewport.width) ? window.visualViewport.width : window.innerWidth;
@@ -990,6 +991,7 @@ class WebAnchorBridge(
               window.__InkHtmlBridge = {
                 applyLockedViewport: function(lockedW, viewWDp, forceSnap, zoomExtra) {
                   try {
+                    var snap = ++viewportSnap;
                     if (!lockedW || lockedW < 200 || !viewWDp || viewWDp < 100) return;
                     var wInt = Math.round(lockedW);
                     var fitScale = (Math.abs(viewWDp - lockedW) < 2) ? 1.0 : +(viewWDp / wInt).toFixed(4);
@@ -1007,6 +1009,7 @@ class WebAnchorBridge(
                       meta.setAttribute('content', 'width=' + wInt + ', initial-scale=' + targetScale + ', minimum-scale=' + targetScale + ', maximum-scale=' + targetScale + ', user-scalable=yes');
                       requestAnimationFrame(function() {
                         requestAnimationFrame(function() {
+                          if (snap !== viewportSnap) return;
                           meta.setAttribute('content', 'width=' + wInt + ', initial-scale=' + targetScale + ', minimum-scale=' + minScale + ', maximum-scale=' + maxScale + ', user-scalable=yes');
                           reportViewport();
                           notifyMutatedImmediate();

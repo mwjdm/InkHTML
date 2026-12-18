@@ -20,7 +20,9 @@ import android.text.TextWatcher
 import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
-import android.util.Log
+import android.os.SystemClock
+import com.inkhtml.app.web.ZoomSettlement
+import kotlin.math.roundToInt
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.LayoutInflater
@@ -40,6 +42,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.content.ContextCompat
+import androidx.core.view.doOnLayout
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -309,6 +312,7 @@ class ReaderActivity : AppCompatActivity(), InkOverlayView.Listener, FloatingInk
         if (::stylusButtonHandler.isInitialized) {
             stylusButtonHandler.unregisterVendorReceivers(this)
         }
+        zoomSettlement.cancel()
         uiHandler.removeCallbacksAndMessages(null)
         binding.inkWebView.destroy()
         super.onDestroy()
@@ -339,6 +343,10 @@ class ReaderActivity : AppCompatActivity(), InkOverlayView.Listener, FloatingInk
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
             userInteractedSinceLoad = true
+            if (!binding.workspaceContainer.awaitingZoomFrame || ev.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER) {
+                zoomSettlement.cancel()
+                binding.workspaceContainer.clearFreezeSnapshot()
+            }
         }
         if (ev.actionMasked == MotionEvent.ACTION_DOWN &&
             ::binding.isInitialized &&
@@ -485,9 +493,9 @@ class ReaderActivity : AppCompatActivity(), InkOverlayView.Listener, FloatingInk
             },
             onCssViewportWidthMeasured = { cssViewportWidth ->
                 if (cssViewportWidth > 10f && binding.inkWebView.width > 0) {
-                    val effectiveScale = (binding.inkWebView.width.toFloat() / cssViewportWidth).coerceIn(0.25f, 15f)
-                    Log.i("InkAnchor", "Viewport scale synced: viewW=${binding.inkWebView.width} cssW=$cssViewportWidth -> scale=$effectiveScale")
-                    binding.inkWebView.syncScaleFromCssViewport(binding.inkWebView.width, cssViewportWidth)
+                    // JS metrics can arrive after a newer scroll or zoom. Use the scale
+                    // belonging to the current WebView frame, not the queued CSS width.
+                    binding.inkWebView.updateCurrentScale(binding.inkWebView.readLiveScale())
                     binding.inkOverlayView.updateBaseScale(binding.inkWebView.currentBaseScale)
                 }
             }
@@ -621,7 +629,6 @@ class ReaderActivity : AppCompatActivity(), InkOverlayView.Listener, FloatingInk
             override fun onScaleChanged(view: WebView?, oldScale: Float, newScale: Float) {
                 super.onScaleChanged(view, oldScale, newScale)
                 binding.inkWebView.updateCurrentScale(newScale)
-                pendingScaleReveal?.invoke(newScale)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -695,7 +702,7 @@ class ReaderActivity : AppCompatActivity(), InkOverlayView.Listener, FloatingInk
         return locked
     }
 
-    private var pendingScaleReveal: ((Float) -> Unit)? = null
+    private val zoomSettlement = ZoomSettlement()
 
     private fun applyViewportLockForCurrentWidth(
         forceSnap: Boolean,
@@ -756,64 +763,53 @@ class ReaderActivity : AppCompatActivity(), InkOverlayView.Listener, FloatingInk
         val fitScalePx = (targetWebViewWidthPx.toFloat() / lockedW).coerceIn(0.25f, 15f)
         val expectedScale = (fitScalePx * zoomExtra).coerceIn(0.25f, 15f)
 
+        val request = zoomSettlement.begin()
         binding.inkWebView.resetBaseScale()
         binding.inkWebView.updateBaseAndCurrentScale(fitScalePx)
         binding.inkWebView.updateCurrentScale(expectedScale)
         binding.inkOverlayView.updateBaseScale(fitScalePx)
 
-        val applyTargetScroll: (Float) -> Unit = { liveScale ->
-            val s = liveScale.takeIf { it > 0.1f } ?: expectedScale
-            val containerW = binding.workspaceContainer.width
-            val newPaperLeft = ((containerW - targetWebViewWidthPx) * 0.5f) - binding.workspaceContainer.extraPanX
-            val maxX = maxOf(
-                binding.inkWebView.maxHorizontalScrollPx(),
-                (lockedW * s - targetWebViewWidthPx).toInt().coerceAtLeast(0)
-            )
-            val targetX = if (preserveDocScrollX != null && zoomExtra > 1.01f) {
-                (preserveDocScrollX * s - (anchorFocusX - newPaperLeft)).toInt().coerceIn(0, maxX)
+        val web = binding.inkWebView
+        fun applyTargetScroll(scale: Float) {
+            if (preserveDocScrollX != null && preserveDocScrollY != null) {
+                binding.workspaceContainer.restoreZoomFocus(
+                    preserveDocScrollX, preserveDocScrollY, anchorFocusX, anchorFocusY, scale
+                )
             } else {
-                0
+                val y = preserveDocScrollY?.let { (it * scale).roundToInt().coerceAtLeast(0) } ?: web.scrollY
+                web.scrollTo(0, y)
             }
-            val targetY = if (preserveDocScrollY != null) {
-                (preserveDocScrollY * s - anchorFocusY).toInt().coerceAtLeast(0)
-            } else {
-                binding.inkWebView.scrollY
-            }
-            binding.inkWebView.scrollTo(targetX, targetY)
         }
 
-        var revealed = false
-        val revealNow = {
-            if (!revealed) {
-                revealed = true
-                pendingScaleReveal = null
+        val started = SystemClock.uptimeMillis()
+        fun settle() {
+            if (!zoomSettlement.pending(request) || isFinishing || isDestroyed) return
+            val live = web.readLiveScale()
+            val elapsed = SystemClock.uptimeMillis() - started
+            if (elapsed >= 250L) {
+                // The preview timeout is imminent. Never pull back an already visible page.
                 binding.workspaceContainer.clearFreezeSnapshot()
-                refreshAllDomAnchors()
+                return
             }
-        }
-
-        pendingScaleReveal = { newScale ->
-            if (kotlin.math.abs(newScale - expectedScale) < expectedScale * 0.22f) {
-                applyTargetScroll(newScale)
-                binding.inkWebView.postDelayed(revealNow, 32)
+            if (!zoomSettlement.commit(request, expectedScale, live, elapsed)) {
+                web.postOnAnimation { settle() }
+                return
             }
+            web.updateCurrentScale(live)
+            applyTargetScroll(live)
+            web.postVisualStateCallback(request, object : WebView.VisualStateCallback() {
+                override fun onComplete(requestId: Long) {
+                    if (!zoomSettlement.current(requestId) || isFinishing || isDestroyed) return
+                    binding.workspaceContainer.clearFreezeSnapshot()
+                    refreshAllDomAnchors()
+                }
+            })
         }
-
-        // Post viewport snap so WebView finishes applying its new width before meta viewport snaps
-        binding.inkWebView.post {
-            webAnchorBridge.applyLockedViewport(binding.inkWebView, lockedW, viewWDp, forceSnap, zoomExtra)
-            binding.inkWebView.postDelayed({
-                applyTargetScroll(binding.inkWebView.readLiveScale())
-            }, 85)
-            binding.inkWebView.postDelayed({
-                applyTargetScroll(binding.inkWebView.readLiveScale())
-                revealNow()
-            }, 190)
+        web.doOnLayout {
+            if (!zoomSettlement.pending(request) || isFinishing || isDestroyed) return@doOnLayout
+            webAnchorBridge.applyLockedViewport(web, lockedW, viewWDp, forceSnap, zoomExtra)
+            web.postOnAnimation { settle() }
         }
-        uiHandler.postDelayed({
-            refreshAllDomAnchors()
-            syncDomInkNow()
-        }, 280)
     }
 
     private fun setupTopBar() {
