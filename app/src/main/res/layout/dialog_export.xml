@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="18dp">
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btnExportHtml"
+        style="@style/Widget.Material3.Button"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:text="导出带手写笔记的独立交互 HTML（推荐）" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btnExportPdf"
+        style="@style/Widget.Material3.Button.TonalButton"
+        android:layout_width="match_parent"
+        android:layout_height="46dp"
+        android:layout_marginTop="10dp"
+        android:text="导出分页 PDF（含网页与笔迹）" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btnExportPng"
+        style="@style/Widget.Material3.Button.TonalButton"
+        android:layout_width="match_parent"
+        android:layout_height="46dp"
+        android:layout_marginTop="10dp"
+        android:text="导出高清长图 PNG" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btnExportNoteJson"
+        style="@style/Widget.Material3.Button.OutlinedButton"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:layout_marginTop="10dp"
+        android:text="导出当前文档笔迹 JSON（仅笔迹）" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btnImportNoteJson"
+        style="@style/Widget.Material3.Button.OutlinedButton"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:layout_marginTop="8dp"
+        android:text="导入笔迹 JSON 到当前文档" />
+</LinearLayout>

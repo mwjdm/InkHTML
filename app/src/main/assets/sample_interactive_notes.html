@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>InkHTML 交互式手写笔记本 - 实战指南</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --ink: #0f172a;
+      --muted: #475569;
+      --primary: #2563eb;
+      --primary-soft: #dbeafe;
+      --border: #e2e8f0;
+      --green: #16a34a;
+      --amber: #d97706;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 28px 24px 120px;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.75;
+    }
+    .container {
+      max-width: 920px;
+      margin: 0 auto;
+    }
+    .hero {
+      background: linear-gradient(135deg, #1d4ed8 0%, #2563eb 60%, #0ea5e9 100%);
+      color: #fff;
+      border-radius: 20px;
+      padding: 28px 30px;
+      box-shadow: 0 12px 32px rgba(37, 99, 235, 0.22);
+      margin-bottom: 24px;
+    }
+    .hero h1 { margin: 0 0 8px; font-size: 26px; }
+    .hero p { margin: 0; opacity: 0.92; font-size: 15px; }
+    .tabs {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 18px;
+      flex-wrap: wrap;
+    }
+    .tab-btn {
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--muted);
+      padding: 10px 18px;
+      border-radius: 999px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    .tab-btn.active {
+      background: var(--primary);
+      color: #fff;
+      border-color: var(--primary);
+      box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);
+    }
+    .panel {
+      display: none;
+    }
+    .panel.active {
+      display: block;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px 24px;
+      margin-bottom: 18px;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+    }
+    .card h2 {
+      margin: 0 0 10px;
+      font-size: 18px;
+      color: var(--primary);
+    }
+    details {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 18px;
+      margin-top: 12px;
+    }
+    summary {
+      font-weight: 600;
+      cursor: pointer;
+      color: var(--ink);
+    }
+    .quiz-option {
+      display: block;
+      width: 100%;
+      text-align: left;
+      padding: 12px 16px;
+      margin: 8px 0;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #fff;
+      font-size: 15px;
+      cursor: pointer;
+    }
+    .quiz-option.correct {
+      border-color: var(--green);
+      background: #dcfce7;
+      color: #166534;
+      font-weight: 600;
+    }
+    .quiz-option.wrong {
+      border-color: #dc2626;
+      background: #fee2e2;
+      color: #991b1b;
+    }
+    .note-box {
+      border: 2px dashed #cbd5e1;
+      border-radius: 12px;
+      min-height: 140px;
+      padding: 14px;
+      margin-top: 14px;
+      color: #94a3b8;
+      font-size: 13px;
+    }
+    .slider-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin: 10px 0;
+    }
+    input[type="range"] {
+      flex: 1;
+    }
+    canvas {
+      width: 100%;
+      height: 240px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: #ffffff;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div id="hero-banner" class="hero">
+      <h1>InkHTML · 活网页手写批注演示页</h1>
+      <p>尝试用 <strong>OPPO 手写笔</strong> 在下方空白区书写，同时用 <strong>手指</strong> 滚动、切换标签页、展开折叠卡片或做交互测验！</p>
+    </div>
+
+    <div class="tabs">
+      <button class="tab-btn active" onclick="switchTab('tab-guide', this)">1. 笔写手滑 & 折叠锚定</button>
+      <button class="tab-btn" onclick="switchTab('tab-quiz', this)">2. 交互随堂测验</button>
+      <button class="tab-btn" onclick="switchTab('tab-chart', this)">3. 动态曲线草稿区</button>
+    </div>
+
+    <div id="tab-guide" class="panel active">
+      <div id="card-palm" class="card">
+        <h2>手写防误触 & 笔写手滑测试</h2>
+        <p>默认模式下，系统原生识别 <code>TOOL_TYPE_STYLUS</code>（手写笔）与 <code>TOOL_TYPE_FINGER</code>（手指）：</p>
+        <ul>
+          <li><strong>手写笔：</strong>直接书写（支持钢笔压感笔锋、荧光笔、图形笔、整笔擦/局部擦、套索）。</li>
+          <li><strong>手指：</strong>自由上下滑动、双指缩放网页、点击网页里的任何按钮与折叠框。</li>
+          <li><strong>手掌：</strong>手笔同屏时自动屏蔽手掌和悬浮冷却期内的误触。</li>
+        </ul>
+        <div class="note-box">✏️ 请把手掌贴在屏幕上，用 OPPO 手写笔在此区域写几个字试试看！</div>
+      </div>
+
+      <div id="card-anchor" class="card">
+        <h2>智能 DOM 锚定（折叠卡片不串位）</h2>
+        <p>在下方折叠卡片上写批注，然后用手指点开或收起折叠卡片：属于它下方的笔记会自动跟随平移，折叠里面的笔记会自动隐藏！</p>
+        <details id="details-demo-1">
+          <summary>点击展开：免疫球蛋白（Ig）结构核心考点</summary>
+          <p style="margin-top: 10px;">典型单体由两条相同的重链（H 链）和两条相同的轻链（L 链）通过二硫键连接而成，分为 Fab 段（抗原结合片段）与 Fc 段（可结晶片段）。</p>
+          <div class="note-box">✏️ 展开后在这里批注，再收起折叠框，笔记会跟着隐藏且下次展开还在！</div>
+        </details>
+        <details id="details-demo-2" open>
+          <summary>点击收起：体验下方段落笔记自动跟随上移</summary>
+          <p style="margin-top: 10px;">当网页中的手风琴卡片高度变化时，InkHTML 通过 MutationObserver 实时重算每个锚定元素的位置偏移。</p>
+        </details>
+      </div>
+
+      <div id="card-bottom-anchor" class="card">
+        <h2>底部跟随区（验证动态位移）</h2>
+        <p>如果上面的卡片被你展开或收起，你画在这个卡片里的圆圈或划线会自动上移或下移，始终贴在文字旁边。</p>
+        <div class="note-box">✏️ 在这里画一个箭头或记号，然后去上面展开/收起折叠框观察效果。</div>
+      </div>
+    </div>
+
+    <div id="tab-quiz" class="panel">
+      <div id="card-quiz-1" class="card">
+        <h2>交互测验（用手指点选答案，用笔打草稿）</h2>
+        <p><strong>题目：</strong>双击 OPPO Pencil 2 Pro 笔杆默认会触发什么动作？</p>
+        <button class="quiz-option" onclick="answerQuiz(this, false)">A. 强制关闭 App</button>
+        <button class="quiz-option" onclick="answerQuiz(this, true)">B. 在常用笔与橡皮擦之间快速切换（可在设置中自定义与学习键码）</button>
+        <button class="quiz-option" onclick="answerQuiz(this, false)">C. 只能打开系统截图</button>
+        <p id="quiz-feedback" style="font-weight: 600; margin-top: 10px;"></p>
+        <div class="note-box">✏️ 测验草稿区（切换回第 1 个标签页时，这里的笔迹会自动隐藏，切回来时自动恢复！）</div>
+      </div>
+    </div>
+
+    <div id="tab-chart" class="panel">
+      <div id="card-chart" class="card">
+        <h2>交互式正弦波实验（手指拖动滑块，手写笔标注峰值）</h2>
+        <div class="slider-row">
+          <span>频率：</span>
+          <input id="freqSlider" type="range" min="1" max="8" step="0.5" value="2" oninput="drawWave()" />
+          <span id="freqVal">2.0</span>
+        </div>
+        <div class="slider-row">
+          <span>振幅：</span>
+          <input id="ampSlider" type="range" min="20" max="95" step="5" value="70" oninput="drawWave()" />
+          <span id="ampVal">70</span>
+        </div>
+        <canvas id="waveCanvas" width="820" height="240"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function switchTab(id, btn) {
+      document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.getElementById(id).classList.add('active');
+      btn.classList.add('active');
+      if (id === 'tab-chart') drawWave();
+    }
+
+    function answerQuiz(btn, isCorrect) {
+      const parent = btn.parentElement;
+      parent.querySelectorAll('.quiz-option').forEach(o => {
+        o.classList.remove('correct', 'wrong');
+      });
+      btn.classList.add(isCorrect ? 'correct' : 'wrong');
+      document.getElementById('quiz-feedback').textContent = isCorrect
+        ? '✅ 回答正确！如果 OPPO 系统键值不同，还可以点右上角齿轮里的「一键学习键码」。'
+        : '❌ 再试试看～';
+    }
+
+    function drawWave() {
+      const canvas = document.getElementById('waveCanvas');
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      const freq = parseFloat(document.getElementById('freqSlider').value);
+      const amp = parseFloat(document.getElementById('ampSlider').value);
+      document.getElementById('freqVal').textContent = freq.toFixed(1);
+      document.getElementById('ampVal').textContent = amp;
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, canvas.height / 2);
+      ctx.lineTo(canvas.width, canvas.height / 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#2563eb';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      for (let x = 0; x <= canvas.width; x++) {
+        const t = (x / canvas.width) * Math.PI * 2 * freq;
+        const y = canvas.height / 2 - Math.sin(t) * amp;
+        if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+    drawWave();
+  </script>
+</body>
+</html>

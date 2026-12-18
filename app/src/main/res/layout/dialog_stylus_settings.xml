@@ -1,0 +1,337 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="钢笔试写"
+                android:textColor="@color/text_primary"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnClearPenPreview"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="清空试写" />
+
+            <Button
+                android:id="@+id/btnResetPen"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="恢复默认" />
+        </LinearLayout>
+
+        <com.inkhtml.app.ui.PenPreviewView
+            android:id="@+id/penPreview"
+            android:layout_width="match_parent"
+            android:layout_height="136dp"
+            android:background="@color/surface_bg"
+            android:contentDescription="钢笔试写区" />
+
+        <TextView
+            android:id="@+id/tvPenStability"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="防抖强度"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp" />
+
+        <SeekBar
+            android:id="@+id/seekPenStability"
+            android:layout_width="match_parent"
+            android:layout_height="36dp"
+            android:contentDescription="防抖强度"
+            android:max="100" />
+
+        <TextView
+            android:id="@+id/tvPenSmoothing"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="线条平滑"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp" />
+
+        <SeekBar
+            android:id="@+id/seekPenSmoothing"
+            android:layout_width="match_parent"
+            android:layout_height="36dp"
+            android:contentDescription="线条平滑"
+            android:max="100" />
+
+        <TextView
+            android:id="@+id/tvPenSensitivity"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="钢笔压感"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp" />
+
+        <SeekBar
+            android:id="@+id/seekPenSensitivity"
+            android:layout_width="match_parent"
+            android:layout_height="36dp"
+            android:contentDescription="钢笔压感"
+            android:max="100" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="18dp"
+            android:text="防抖和平滑适用于钢笔、圆珠笔。压感仅在钢笔开启压感时生效。保存后只影响新笔迹。"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="OPPO 手写笔双击动作"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <RadioGroup
+            android:id="@+id/rgDoubleTapAction"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp">
+
+            <RadioButton
+                android:id="@+id/rbTogglePenEraser"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="切换常用笔 / 橡皮擦（推荐）" />
+
+            <RadioButton
+                android:id="@+id/rbCycleTools"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="轮换钢笔 → 荧光笔 → 橡皮擦" />
+
+            <RadioButton
+                android:id="@+id/rbToggleBrowse"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="切换「笔写手滑」/「笔可交互」" />
+
+            <RadioButton
+                android:id="@+id/rbUndo"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="撤销上一笔" />
+        </RadioGroup>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="手掌防误触灵敏度"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <RadioGroup
+            android:id="@+id/rgPalmSensitivity"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+
+            <RadioButton
+                android:id="@+id/rbPalmOff"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="关" />
+
+            <RadioButton
+                android:id="@+id/rbPalmLow"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="低" />
+
+            <RadioButton
+                android:id="@+id/rbPalmMed"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="中" />
+
+            <RadioButton
+                android:id="@+id/rbPalmHigh"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="高" />
+        </RadioGroup>
+
+        <TextView
+            android:id="@+id/tvCooldownLabel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="抬笔防误触冷却时间：350 ms"
+            android:textColor="@color/text_primary"
+            android:textSize="13sp" />
+
+        <SeekBar
+            android:id="@+id/seekCooldown"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:max="800" />
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchHoverCursor"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="笔尖悬停光标预览" />
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchAutoAnchor"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="智能 DOM 元素锚定（折叠/切换标签不串位）" />
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchShowAnchorFrames"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="显示 DOM 锚定识别框（可用手拉大书写区）" />
+
+        <LinearLayout
+            android:id="@+id/layoutAnchorFrameThreshold"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:layout_marginBottom="6dp"
+            android:orientation="vertical"
+            android:paddingStart="12dp"
+            android:paddingEnd="4dp">
+
+            <TextView
+                android:id="@+id/tvAnchorFrameThresholdLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="同一区域连续书写超过 8 笔后渐显拓展蓝框"
+                android:textColor="@color/text_secondary"
+                android:textSize="12.5sp" />
+
+            <SeekBar
+                android:id="@+id/seekAnchorFrameThreshold"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:max="19" />
+        </LinearLayout>
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchAutoReturnEmptyErase"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="橡皮擦擦到空白处自动切回上一支笔" />
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchAllowFinger"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="无笔时允许手指直接画线" />
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchHaptic"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="双击切换笔工具震动提示" />
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchDesktopUa"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="在线网页使用桌面版浏览器 UA" />
+
+        <!-- OPPO Stylus Diagnostic & Key Learning -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="@color/surface_elevated"
+            android:orientation="vertical"
+            android:padding="12dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="OPPO 手写笔双击键值检测与一键学习"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvLearnedKeyStatus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="当前自定义键码：未绑定（已内置 Android 标准笔键与常见 ColorOS 广播）"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnLearnDoubleTap"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="8dp"
+                    android:layout_weight="1"
+                    android:text="点击后双击笔杆学习"
+                    android:textSize="12sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnClearLearnedKey"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:text="清除绑定"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvKeyEventLog"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:fontFamily="monospace"
+                android:maxLines="5"
+                android:text="等待手写笔按键或双击事件…"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp" />
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>

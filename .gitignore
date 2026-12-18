@@ -1,0 +1,28 @@
+# Gradle / Build
+.gradle/
+.kotlin/
+build/
+app/build/
+captures/
+*.apk
+*.ap_
+*.aab
+*.dex
+
+# Local config
+local.properties
+
+# IDE / OS
+.idea/
+*.iml
+.DS_Store
+*.swp
+*~
+
+# Private credentials and local signing keys
+.env
+.env.*
+*.jks
+*.keystore
+key.properties
+*.pem

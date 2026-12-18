@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="18dp">
+
+    <com.google.android.material.materialswitch.MaterialSwitch
+        android:id="@+id/switchAutoSwitchByHash"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="随网页 Hash 路由（#chapter1 等）自动切换图层" />
+
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/rvLayers"
+        android:layout_width="match_parent"
+        android:layout_height="260dp"
+        android:layout_marginTop="8dp" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btnAddLayer"
+        style="@style/Widget.Material3.Button.TonalButton"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:layout_marginTop="10dp"
+        android:text="+ 新建笔记图层" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btnClearCurrentLayer"
+        style="@style/Widget.Material3.Button.OutlinedButton"
+        android:layout_width="match_parent"
+        android:layout_height="42dp"
+        android:layout_marginTop="8dp"
+        android:text="清空当前图层笔迹"
+        android:textColor="#DC2626" />
+</LinearLayout>

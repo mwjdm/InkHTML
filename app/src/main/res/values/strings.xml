@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">墨页</string>
+    <string name="app_brand_tagline">HTML 活页笔记</string>
+    <string name="bookshelf_subtitle">保留网页完整交互 · 原生手写笔零冲突批注</string>
+    <string name="search_hint">搜索笔记标题或网址…</string>
+    <string name="empty_bookshelf">还没有匹配的笔记\n点击上方卡片导入本地 HTML、网页文件夹或打开在线网址</string>
+</resources>
