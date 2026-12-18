@@ -117,13 +117,12 @@ class WebAnchorBridge(
         webView: WebView,
         lockedWidthCss: Float,
         viewWidthDp: Float,
-        forceSnap: Boolean,
         zoomExtra: Float = 1.0f
     ) {
         if (lockedWidthCss < 200f || viewWidthDp < 100f) return
         val safeExtra = zoomExtra.coerceIn(1.0f, 5.0f)
         webView.evaluateJavascript(
-            "window.__InkHtmlBridge && window.__InkHtmlBridge.applyLockedViewport($lockedWidthCss, $viewWidthDp, $forceSnap, $safeExtra);",
+            "window.__InkHtmlBridge && window.__InkHtmlBridge.applyLockedViewport($lockedWidthCss, $viewWidthDp, $safeExtra);",
             null
         )
     }
@@ -476,7 +475,6 @@ class WebAnchorBridge(
 
         val BRIDGE_JS = """
             (function() {
-              var viewportSnap = 0;
               function reportViewport() {
                 try {
                   var w = (window.visualViewport && window.visualViewport.width) ? window.visualViewport.width : window.innerWidth;
@@ -989,37 +987,28 @@ class WebAnchorBridge(
               }
 
               window.__InkHtmlBridge = {
-                applyLockedViewport: function(lockedW, viewWDp, forceSnap, zoomExtra) {
+                applyLockedViewport: function(lockedW, viewWDp, zoomExtra) {
                   try {
-                    var snap = ++viewportSnap;
                     if (!lockedW || lockedW < 200 || !viewWDp || viewWDp < 100) return;
                     var wInt = Math.round(lockedW);
-                    var fitScale = (Math.abs(viewWDp - lockedW) < 2) ? 1.0 : +(viewWDp / wInt).toFixed(4);
+                    var fitScale = viewWDp / wInt;
                     var extra = (zoomExtra && zoomExtra > 1.0) ? zoomExtra : 1.0;
                     var targetScale = +(fitScale * extra).toFixed(4);
-                    var minScale = 0.2;
-                    var maxScale = Math.max(6.0, +(targetScale * 2.0).toFixed(2));
                     var meta = document.querySelector('meta[name="viewport"]');
                     if (!meta) {
                       meta = document.createElement('meta');
                       meta.name = 'viewport';
                       (document.head || document.documentElement).appendChild(meta);
                     }
-                    if (forceSnap) {
-                      meta.setAttribute('content', 'width=' + wInt + ', initial-scale=' + targetScale + ', minimum-scale=' + targetScale + ', maximum-scale=' + targetScale + ', user-scalable=yes');
-                      requestAnimationFrame(function() {
-                        requestAnimationFrame(function() {
-                          if (snap !== viewportSnap) return;
-                          meta.setAttribute('content', 'width=' + wInt + ', initial-scale=' + targetScale + ', minimum-scale=' + minScale + ', maximum-scale=' + maxScale + ', user-scalable=yes');
-                          reportViewport();
-                          notifyMutatedImmediate();
-                        });
-                      });
-                    } else {
-                      meta.setAttribute('content', 'width=' + wInt + ', initial-scale=' + targetScale + ', minimum-scale=' + minScale + ', maximum-scale=' + maxScale + ', user-scalable=yes');
+                    // The workspace owns pinch gestures. Reopening Chromium's zoom range
+                    // changes the layout scroll origin on the next DOM update and loses X.
+                    var content = 'width=' + wInt + ', initial-scale=' + targetScale +
+                      ', minimum-scale=' + targetScale + ', maximum-scale=' + targetScale + ', user-scalable=yes';
+                    if (meta.content !== content) meta.content = content;
+                    requestAnimationFrame(function() {
                       reportViewport();
-                      notifyMutated();
-                    }
+                      notifyMutatedImmediate();
+                    });
                   } catch (e) {}
                 },
                 setSpacer: function(sel, extraH) {

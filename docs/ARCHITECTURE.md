@@ -51,6 +51,8 @@ app/src/main/java/com/inkhtml/app/
 
 - **`<= 1.0x`（缩小总览 / 横屏 1:1 居中）**：`InkWebView` 高度恒为 `MATCH_PARENT`，通过收窄居中宽度为 `containerW * z` 并锁定 `<meta viewport width=lockedW>`，让 Chromium 按原生 1:1 屏幕分辨率完整渲染整屏高度（彻底规避 Chromium 硬件绘制超屏白块裁切）。
 - **`> 1.0x`（放大细节）**：`InkWebView` 保持满宽，调整 viewport 目标缩放为 `fitScale * z`。
+- **视口约束**　每次提交缩放时，将 `initial-scale`、`minimum-scale` 和 `maximum-scale` 一次性设为同一目标值。下一次双指缩放由原生容器重新计算目标值。不要在后续动画帧放宽范围，否则页面重排可能清零 `scrollX`。复现和验证见 [TASK-10](BACKLOG.md)。
+- **定位时序**　先等 WebView 新布局可绘制，再由 `ZoomSettlement` 确认实际比例稳定且接近目标。仅当前请求可恢复一次焦点。等待期间暂存新输入，避免新一笔使用过渡帧坐标。
 - **双指交互**：全程由 `WorkspaceTouchContainer.unifiedScaleDetector` 提供 120fps GPU 预览，松手时通过轻量 `freezeBitmap` 桥接 Chromium 视口落定与双轴滚动还原，消除跳转闪烁。
 - **滑动手感**：主页面竖向滚动与留白画布滚动统一接入 `2.4x` 摩擦阻力的 `OverScroller`，点击、侧栏与弹窗内部滚动保持原生透传。
 

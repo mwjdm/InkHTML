@@ -22,7 +22,9 @@ internal class ZoomSettlement {
         if (!current(id) || committed || !live.isFinite() || live <= 0f) return false
         val stable = abs(previousScale - live) <= live * 0.0005f
         previousScale = live
-        if (elapsedMs < 180 && (!stable || abs(expected - live) > expected * 0.004f)) return false
+        // Never derive the next scroll offsets from the previous zoom, even on slow pages.
+        val tolerance = if (elapsedMs < 180) 0.004f else 0.02f
+        if (!stable || abs(expected - live) > expected * tolerance) return false
         committed = true
         return true
     }

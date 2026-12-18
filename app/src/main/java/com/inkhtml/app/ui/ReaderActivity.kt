@@ -343,9 +343,8 @@ class ReaderActivity : AppCompatActivity(), InkOverlayView.Listener, FloatingInk
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
             userInteractedSinceLoad = true
-            if (!binding.workspaceContainer.awaitingZoomFrame || ev.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER) {
+            if (!binding.workspaceContainer.awaitingZoomFrame) {
                 zoomSettlement.cancel()
-                binding.workspaceContainer.clearFreezeSnapshot()
             }
         }
         if (ev.actionMasked == MotionEvent.ACTION_DOWN &&
@@ -590,7 +589,6 @@ class ReaderActivity : AppCompatActivity(), InkOverlayView.Listener, FloatingInk
                 applyViewportLockForWidth(
                     targetWebViewWidthPx = targetW,
                     targetCanvasZoom = targetZ,
-                    forceSnap = true,
                     preserveDocScrollX = anchorDocCssX,
                     preserveDocScrollY = anchorDocCssY,
                     anchorFocusX = anchorFocusX,
@@ -615,8 +613,18 @@ class ReaderActivity : AppCompatActivity(), InkOverlayView.Listener, FloatingInk
                 }
                 lastWebViewWidth = newW
                 if (prevW > 0 && pageLoadedOnce) {
-                    binding.workspaceContainer.resetExtraPan()
-                    applyViewportLockForCurrentWidth(forceSnap = true, preserveDocScrollY = oldDocScrollY)
+                    val workspace = binding.workspaceContainer
+                    val zoom = workspace.canvasZoom
+                    val oldLeft = (prevW - (prevW * minOf(zoom, 1f)).roundToInt()) * 0.5f
+                    val web = binding.inkWebView
+                    val docX = (web.scrollX + workspace.extraPanX + prevW * 0.5f - oldLeft) /
+                        web.currentScale.coerceAtLeast(0.1f)
+                    applyViewportLockForWidth(
+                        targetWebViewWidthPx = workspace.setCanvasZoomOut(zoom),
+                        targetCanvasZoom = zoom,
+                        preserveDocScrollX = docX, preserveDocScrollY = oldDocScrollY,
+                        anchorFocusX = newW * 0.5f
+                    )
                 }
             }
         }
@@ -652,7 +660,6 @@ class ReaderActivity : AppCompatActivity(), InkOverlayView.Listener, FloatingInk
                     }
                     webAnchorBridge.applyAllDomSpacers(binding.inkWebView, inkDoc.anchorExpansions)
                     applyViewportLockForCurrentWidth(
-                        forceSnap = true,
                         preserveDocScrollY = savedDocScrollY.takeIf { it > 0.5f },
                         preferredCanvasZoom = savedZoom
                     )
@@ -669,7 +676,7 @@ class ReaderActivity : AppCompatActivity(), InkOverlayView.Listener, FloatingInk
                         syncDomInkNow()
                     }, 320)
                 } else {
-                    applyViewportLockForCurrentWidth(forceSnap = true)
+                    applyViewportLockForCurrentWidth()
                     webAnchorBridge.applyAllDomSpacers(binding.inkWebView, inkDoc.anchorExpansions)
                     syncDomInkNow()
                     initialPositionRestoreDone = true
@@ -705,14 +712,13 @@ class ReaderActivity : AppCompatActivity(), InkOverlayView.Listener, FloatingInk
     private val zoomSettlement = ZoomSettlement()
 
     private fun applyViewportLockForCurrentWidth(
-        forceSnap: Boolean,
         preserveDocScrollY: Float? = null,
         preferredCanvasZoom: Float? = null
     ) {
         val containerW = binding.workspaceContainer.width
         if (containerW <= 0) {
             binding.workspaceContainer.post {
-                applyViewportLockForCurrentWidth(forceSnap, preserveDocScrollY, preferredCanvasZoom)
+                applyViewportLockForCurrentWidth(preserveDocScrollY, preferredCanvasZoom)
             }
             return
         }
@@ -738,7 +744,6 @@ class ReaderActivity : AppCompatActivity(), InkOverlayView.Listener, FloatingInk
         applyViewportLockForWidth(
             targetWebViewWidthPx = targetW,
             targetCanvasZoom = targetZ,
-            forceSnap = forceSnap,
             preserveDocScrollX = null,
             preserveDocScrollY = preserveDocScrollY,
             anchorFocusX = 0f,
@@ -749,7 +754,6 @@ class ReaderActivity : AppCompatActivity(), InkOverlayView.Listener, FloatingInk
     private fun applyViewportLockForWidth(
         targetWebViewWidthPx: Int,
         targetCanvasZoom: Float = 1.0f,
-        forceSnap: Boolean,
         preserveDocScrollX: Float? = null,
         preserveDocScrollY: Float? = null,
         anchorFocusX: Float = 0f,
@@ -760,7 +764,7 @@ class ReaderActivity : AppCompatActivity(), InkOverlayView.Listener, FloatingInk
         val density = resources.displayMetrics.density.coerceAtLeast(1f)
         val viewWDp = targetWebViewWidthPx / density
         val zoomExtra = targetCanvasZoom.coerceIn(1.0f, 3.5f)
-        val fitScalePx = (targetWebViewWidthPx.toFloat() / lockedW).coerceIn(0.25f, 15f)
+        val fitScalePx = (targetWebViewWidthPx.toFloat() / lockedW.roundToInt()).coerceIn(0.25f, 15f)
         val expectedScale = (fitScalePx * zoomExtra).coerceIn(0.25f, 15f)
 
         val request = zoomSettlement.begin()
@@ -786,7 +790,7 @@ class ReaderActivity : AppCompatActivity(), InkOverlayView.Listener, FloatingInk
             if (!zoomSettlement.pending(request) || isFinishing || isDestroyed) return
             val live = web.readLiveScale()
             val elapsed = SystemClock.uptimeMillis() - started
-            if (elapsed >= 250L) {
+            if (elapsed >= 420L) {
                 // The preview timeout is imminent. Never pull back an already visible page.
                 binding.workspaceContainer.clearFreezeSnapshot()
                 return
@@ -807,8 +811,16 @@ class ReaderActivity : AppCompatActivity(), InkOverlayView.Listener, FloatingInk
         }
         web.doOnLayout {
             if (!zoomSettlement.pending(request) || isFinishing || isDestroyed) return@doOnLayout
-            webAnchorBridge.applyLockedViewport(web, lockedW, viewWDp, forceSnap, zoomExtra)
-            web.postOnAnimation { settle() }
+            webAnchorBridge.applyLockedViewport(web, lockedW, viewWDp, zoomExtra)
+            // A resized WebView can still report its previous content bounds until
+            // Chromium presents the new layout. Sample the scale after that frame.
+            web.postVisualStateCallback(request, object : WebView.VisualStateCallback() {
+                override fun onComplete(requestId: Long) {
+                    if (zoomSettlement.pending(requestId) && !isFinishing && !isDestroyed) {
+                        web.postOnAnimation { settle() }
+                    }
+                }
+            })
         }
     }
 
@@ -1518,10 +1530,10 @@ class ReaderActivity : AppCompatActivity(), InkOverlayView.Listener, FloatingInk
         fun resolveSavedCanvasZoom(doc: InkDocument): Float? {
             val z = doc.lastCanvasZoom
             if (!z.isFinite() || z !in 0.25f..3.5f) return null
-            val hasExplicitState = abs(z - 1f) > 0.02f ||
+            val hasExplicitState = z != 1f || doc.lockedLayoutWidthCss > 10f ||
                 doc.lastDocScrollYCss > 0.5f ||
                 doc.lastActivePanelKey.isNotBlank()
-            return if (hasExplicitState && abs(z - 1f) > 0.02f) z else null
+            return if (hasExplicitState) z else null
         }
     }
 }

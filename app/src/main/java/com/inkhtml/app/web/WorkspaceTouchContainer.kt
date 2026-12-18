@@ -121,7 +121,6 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
     private var pinchStartFocusY: Float = 0f
     private var pinchLastFocusX: Float = 0f
     private var pinchLastFocusY: Float = 0f
-    private var lastViewportScale: Float = 1f
     private var adjustingScrollForMargin = false
 
     // Zero-flicker freeze snapshot held only during Chromium viewport snap (~80ms)
@@ -178,7 +177,7 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
 
     private fun applyPinchPreview(scale: Float, focusX: Float, focusY: Float) {
         val clamped = scale.coerceIn(minCanvasZoom, maxCanvasZoom)
-        canvasZoom = if (abs(clamped - 1.0f) < 0.008f) 1.0f else clamped
+        canvasZoom = clamped
         pinchLastFocusX = focusX
         val horizontalPan = abs(canvasZoom - settledZoom) < 0.018f * settledZoom.coerceAtLeast(0.5f) &&
             CanvasPan.horizontal(focusX - pinchStartFocusX, focusY - pinchStartFocusY)
@@ -223,7 +222,7 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
         }
         freezeBitmap = bmp
         removeCallbacks(clearFreezeTimeoutRunnable)
-        postDelayed(clearFreezeTimeoutRunnable, 260L)
+        postDelayed(clearFreezeTimeoutRunnable, 460L)
         invalidate()
     }
 
@@ -302,8 +301,7 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
     }
 
     private fun applySettledLayout(scale: Float): Int {
-        val clamped = scale.coerceIn(minCanvasZoom, maxCanvasZoom)
-        val normalized = if (abs(clamped - 1.0f) < 0.008f) 1.0f else clamped
+        val normalized = scale.coerceIn(minCanvasZoom, maxCanvasZoom)
         settledZoom = normalized
         canvasZoom = normalized
 
@@ -314,12 +312,12 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
         val containerW = width
         if (containerW <= 0) return 0
 
-        val targetLpW = if (normalized >= 0.999f) {
+        val targetLpW = if (normalized >= 1f) {
             LayoutParams.MATCH_PARENT
         } else {
             (containerW * normalized).roundToInt().coerceAtLeast((containerW * minCanvasZoom).roundToInt())
         }
-        val effectiveW = if (normalized >= 0.999f) containerW else targetLpW
+        val effectiveW = if (normalized >= 1f) containerW else targetLpW
 
         // WebView width reflects zoomed-out paper size (height ALWAYS MATCH_PARENT -> zero hardware white clip!)
         val wLp = (webView.layoutParams as? LayoutParams)
@@ -376,12 +374,10 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
         webView = web
         inkOverlay = overlay
         setBackgroundColor(Color.parseColor("#EEF2F6"))
-        lastViewportScale = webView.currentScale
         syncInkOverlayViewport(webView.scrollX, webView.scrollY, webView.currentScale)
         webView.onViewportChangedListener = { sx, sy, scale ->
             if (!adjustingScrollForMargin) {
-                reconcileMarginOnViewportChange(sx, sy, scale)
-                syncInkOverlayViewport(webView.scrollX, webView.scrollY, scale)
+                syncInkOverlayViewport(sx, sy, scale)
             }
         }
     }
@@ -414,57 +410,6 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
         if (changed) onExtraPanChanged?.invoke(extraPanX)
     }
 
-    private fun reconcileMarginOnViewportChange(sx: Int, sy: Int, scale: Float) {
-        val prevScale = lastViewportScale
-        val scaleChanged = prevScale > 0.1f && abs(scale - prevScale) > 0.0005f
-        if (scaleChanged) {
-            lastViewportScale = scale
-            return
-        }
-
-        // Scroll changed at constant zoom while margin is open: absorb back smoothly only when page can pan horizontally
-        if (extraPanX < -0.5f && sx > 2) {
-            val absorbed = extraPanX + sx
-            if (absorbed < -0.5f) {
-                extraPanX = absorbed.coerceIn(-maxLeftPanPx(), 0f)
-                webView.translationX = -extraPanX
-                pinWebViewToMarginEdge(sx, sy)
-                onExtraPanChanged?.invoke(extraPanX)
-            } else {
-                resetExtraPan()
-            }
-        } else if (extraPanX > 0.5f) {
-            val maxSx = webView.maxHorizontalScrollPx()
-            val deltaFromRightEdge = maxSx - sx
-            if (deltaFromRightEdge > 2) {
-                val absorbed = extraPanX - deltaFromRightEdge
-                if (absorbed > 0.5f) {
-                    extraPanX = absorbed.coerceIn(0f, maxRightPanPx())
-                    webView.translationX = -extraPanX
-                    pinWebViewToMarginEdge(sx, sy)
-                    onExtraPanChanged?.invoke(extraPanX)
-                } else {
-                    resetExtraPan()
-                }
-            }
-        }
-    }
-
-    private fun pinWebViewToMarginEdge(sx: Int, sy: Int) {
-        if (extraPanX < -0.5f && sx != 0) {
-            adjustingScrollForMargin = true
-            webView.scrollTo(0, sy)
-            adjustingScrollForMargin = false
-        } else if (extraPanX > 0.5f) {
-            val maxSx = webView.maxHorizontalScrollPx()
-            if (sx != maxSx) {
-                adjustingScrollForMargin = true
-                webView.scrollTo(maxSx, sy)
-                adjustingScrollForMargin = false
-            }
-        }
-    }
-
     override fun computeScroll() {
         super.computeScroll()
         if (::webView.isInitialized && canvasScroller.computeScrollOffset()) {
@@ -490,9 +435,6 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
                 }
             }
             val liveScale = webView.readLiveScale()
-            if (!adjustingScrollForMargin && abs(liveScale - lastViewportScale) > 0.0005f) {
-                reconcileMarginOnViewportChange(webView.scrollX, webView.scrollY, liveScale)
-            }
             inkOverlay.syncViewportImmediate(
                 webView.scrollX,
                 webView.scrollY,
@@ -555,8 +497,7 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (awaitingZoomFrame && (nextGesture.isNotEmpty() ||
-                (event.actionMasked == MotionEvent.ACTION_DOWN && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER))) {
+        if (awaitingZoomFrame && (nextGesture.isNotEmpty() || event.actionMasked == MotionEvent.ACTION_DOWN)) {
             nextGesture.addLast(MotionEvent.obtain(event))
             return true
         }
@@ -574,18 +515,45 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
             return super.dispatchTouchEvent(event)
         }
 
-        val actionIndex = event.actionIndex.coerceIn(0, (event.pointerCount - 1).coerceAtLeast(0))
-        val actionTool = if (event.pointerCount > 0) event.getToolType(actionIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
-        val hasStylusPointer = (0 until event.pointerCount).any {
-            val t = event.getToolType(it)
-            t == MotionEvent.TOOL_TYPE_STYLUS || t == MotionEvent.TOOL_TYPE_ERASER
+        val browsing = interactionMode == InteractionMode.BROWSE
+        val penIndex = (0 until event.pointerCount).firstOrNull {
+            val tool = event.getToolType(it)
+            tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER
         }
-        val isStylusEvent = hasStylusPointer ||
-            actionTool == MotionEvent.TOOL_TYPE_STYLUS ||
-            actionTool == MotionEvent.TOOL_TYPE_ERASER
+        val isStylusEvent = penIndex != null
+        if (!browsing && penIndex != null && event.pointerCount > 1) {
+            val pen = PenTouch.isolate(event, penIndex)
+            return try { handleWorkspaceEvent(pen) } finally { pen.recycle() }
+        }
+        val actionTool = event.getToolType(event.actionIndex)
+        if (isStylusEvent) stylusButtonHandler?.onMotionEvent(event)
 
-        if (isStylusEvent) {
-            stylusButtonHandler?.onMotionEvent(event)
+        // Reject the entire contact stream BEFORE feeding the scale detector.
+        // A second palm contact must never reactivate an already rejected gesture.
+        if (!browsing) {
+            if (isStylusEvent && event.actionMasked == MotionEvent.ACTION_DOWN) {
+                stopFingerGesture(event)
+                palmRejectedFingerActive = true
+            } else if (!isStylusEvent) {
+                val down = event.actionMasked == MotionEvent.ACTION_DOWN
+                val sensitivity = stylusConfig.palmSensitivity
+                val enabled = sensitivity != PalmSensitivity.OFF
+                val starting = down || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN
+                val nearPen = isStylusHovering || event.eventTime - lastStylusEventTime < stylusConfig.palmCooldownMs
+                val large = enabled && (0 until event.pointerCount).any {
+                    event.getTouchMajor(it) > sensitivity.touchMajorThresholdPx
+                }
+                if (event.actionMasked == MotionEvent.ACTION_CANCEL || PenTouch.blockFinger(
+                        palmRejectedFingerActive, down, isStylusDrawing, enabled && starting && nearPen, large
+                    )
+                ) {
+                    if (palmRejectedFingerActive && !down) return true
+                    stopFingerGesture(event)
+                    palmRejectedFingerActive = true
+                    return true
+                }
+                palmRejectedFingerActive = false
+            }
         }
 
         // Unified 2-finger pinch zoom (0.25x .. 3.5x) works identically in both ANNOTATE and BROWSE modes
@@ -632,7 +600,6 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
             }
         }
 
-        val browsing = interactionMode == InteractionMode.BROWSE
         if (browsing && (isStylusEvent || settledZoom <= 1f)) {
             webViewHasActiveGesture = event.actionMasked != MotionEvent.ACTION_UP &&
                 event.actionMasked != MotionEvent.ACTION_CANCEL
@@ -644,9 +611,8 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
             if (!canvasScroller.isFinished) canvasScroller.abortAnimation()
             recycleVelocityTracker()
             cancelWebViewGestureIfNeeded(event)
-            palmRejectedFingerActive = false
             fingerMode = FingerGestureMode.UNDECIDED
-            lastStylusEventTime = SystemClock.uptimeMillis()
+            lastStylusEventTime = event.eventTime
             isStylusHovering = false
             isStylusDrawing = when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_POINTER_DOWN -> true
@@ -663,17 +629,10 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
             return inkOverlay.handleStylusTouch(event, forceEraser = false)
         }
 
-        // Multi-layer Palm Rejection before handling finger gesture
-        val now = SystemClock.uptimeMillis()
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             if (!canvasScroller.isFinished) {
                 canvasScroller.abortAnimation()
             }
-            palmRejectedFingerActive = !browsing && shouldRejectPalm(event, now, isInitialDown = true)
-            if (palmRejectedFingerActive) {
-                return true
-            }
-
             if (!browsing && inkOverlay.tryHandleAnchorFrameFingerTouch(event)) {
                 anchorResizeActive = true
                 cancelWebViewGestureIfNeeded(event)
@@ -698,22 +657,6 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
                 webViewHasActiveGesture = true
                 return dispatchToWebViewWithOffset(event)
             }
-            return true
-        }
-
-        if (palmRejectedFingerActive) {
-            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-                palmRejectedFingerActive = false
-            }
-            return true
-        }
-
-        if (!browsing && shouldRejectPalm(event, now, isInitialDown = false)) {
-            cancelWebViewGestureIfNeeded(event)
-            recycleVelocityTracker()
-            palmRejectedFingerActive = true
-            anchorResizeActive = false
-            fingerMode = FingerGestureMode.UNDECIDED
             return true
         }
 
@@ -860,24 +803,30 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
         return handled
     }
 
-    private fun shouldRejectPalm(event: MotionEvent, nowMs: Long, isInitialDown: Boolean): Boolean {
-        if (isStylusDrawing) return true
-        val sensitivity = stylusConfig.palmSensitivity
-        if (sensitivity == PalmSensitivity.OFF) return false
-
-        if (isInitialDown) {
-            if (isStylusHovering) return true
-            if (nowMs - lastStylusEventTime < stylusConfig.palmCooldownMs) return true
+    private fun stopFingerGesture(event: MotionEvent) {
+        if (!canvasScroller.isFinished) canvasScroller.forceFinished(true)
+        cancelWebViewGestureIfNeeded(event)
+        recycleVelocityTracker()
+        fingerMode = FingerGestureMode.UNDECIDED
+        if (pinchGestureActive) {
+            canvasZoom = settledZoom
+            resetPreviewTransforms()
+            invalidate()
         }
-
-        val threshold = sensitivity.touchMajorThresholdPx
-        for (i in 0 until event.pointerCount) {
-            val major = event.getTouchMajor(i)
-            if (major > threshold) {
-                return true
+        // onScaleEnd can run synchronously on CANCEL. Disarm commit first.
+        pinchGestureActive = false
+        hasPinchAnchor = false
+        isPinching = false
+        if (unifiedScaleDetector.isInProgress || anchorResizeActive) {
+            val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+            try {
+                unifiedScaleDetector.onTouchEvent(cancel)
+                if (anchorResizeActive) inkOverlay.tryHandleAnchorFrameFingerTouch(cancel)
+            } finally {
+                cancel.recycle()
+                anchorResizeActive = false
             }
         }
-        return false
     }
 
     private fun cancelWebViewGestureIfNeeded(sourceEvent: MotionEvent) {

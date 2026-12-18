@@ -83,6 +83,9 @@ class ModelAndBridgeLogicTest {
         )
         assertEquals(1234.5f, ReaderActivity.resolveSavedDocScrollYCss(doc), 0.01f)
         assertEquals(1.45f, ReaderActivity.resolveSavedCanvasZoom(doc)!!, 0.001f)
+        for (z in listOf(0.995f, 1f, 1.005f)) {
+            assertEquals(z, ReaderActivity.resolveSavedCanvasZoom(doc.copy(lastCanvasZoom = z))!!, 0f)
+        }
     }
 
     @Test

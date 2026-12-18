@@ -23,6 +23,16 @@ class ZoomSettlementTest {
         assertFalse(zoom.commit(second, 5f, 5f, 190))
         assertFalse(zoom.pending(second))
         val third = zoom.begin()
-        assertTrue(zoom.commit(third, 5f, 4.92f, 185))
+        assertFalse(zoom.commit(third, 5f, 4.92f, 185))
+        assertTrue(zoom.commit(third, 5f, 4.92f, 200))
+    }
+
+    @Test fun slowZoomOutCannotCommitAtPreviousMagnification() {
+        val zoom = ZoomSettlement()
+        val id = zoom.begin()
+        assertFalse(zoom.commit(id, 1.2f, 4.5f, 100))
+        assertFalse(zoom.commit(id, 1.2f, 4.5f, 210))
+        assertFalse(zoom.commit(id, 1.2f, 1.2f, 230))
+        assertTrue(zoom.commit(id, 1.2f, 1.2f, 242))
     }
 }
