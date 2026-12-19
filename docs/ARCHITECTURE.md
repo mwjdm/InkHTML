@@ -52,6 +52,7 @@ app/src/main/java/com/inkhtml/app/
 - `pickCanonicalAnchor` 优先保留动态弹窗和整行表格语义，正文选段落、标题、列表项等局部块。用锁定排版宽度判断页边，传给 `elementFromPoint` 的坐标减去布局滚动量。
 - 开始调整前，`blocksBelow` 采集下方子块相对旧容器的位置。`AnchorBlock.kt` 用相对偏移换算旧笔迹的初始锚点，保留笔画坐标。该步骤只在操作相关区域时运行。
 - `inkhtml-spacer` 不参与原网页的 `div:nth-of-type` 编号。每次更新留白后立即重测已跟踪的锚点，原生层根据新位置重录 RenderNode。蓝框动画单独绘制。抬手后提交完整的网页笔迹和自动保存。
+- 蓝框渐隐后不再接收手指拖动。留白尺寸独立保存在 `anchorExpansions`。网页切换章节时，`restoreSpacers` 先恢复缺失的占位元素，再测量下游锚点。只在节点缺失、尺寸变化或重新显示时写入 DOM。
 - 除 JVM 单测外，安装 Playwright 和 Chrome 后可在项目根目录运行 `node tools/test-blue-frame.cjs`，使用合成页面测试局部命中、缩放和平移、留白及 SVG 跟随。
 
 ### 2.2 巨大画布与统一缩放（`0.25x ~ 3.5x`）

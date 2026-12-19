@@ -17,6 +17,7 @@ import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
 import com.inkhtml.app.model.AnchorExpansion
 import com.inkhtml.app.model.BrushSettings
@@ -154,7 +155,10 @@ class InkOverlayView @JvmOverloads constructor(
     }
 
     // Finger anchor-frame resize state
-    private enum class ResizeAxis { NONE, HEIGHT_ONLY, BOTH }
+    private enum class ResizeAxis { NONE, RESET, HEIGHT_ONLY, BOTH }
+    private val frameTouchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private var resizeOriginal: AnchorExpansion? = null
+    private var frameMoved = false
     private var resizingSelector: String? = null
     private var resizeAxis: ResizeAxis = ResizeAxis.NONE
     private var resizeStartViewX = 0f
@@ -626,71 +630,48 @@ class InkOverlayView @JvmOverloads constructor(
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                val frameEntries = fadingSelectors ?: collectDisplayableFrameSelectors(doc)
-                val hitSlop = dpF(32f)
+                // A hidden handle must never convert a reading swipe into a resize.
+                if (!showAnchorFrames || !frameChromeVisible || fadingSelectors != null ||
+                    frameChromeAlpha < 0.5f) return false
+                val frameEntries = collectDisplayableFrameSelectors(doc)
+                val hitSlop = dpF(22f)
                 for (selector in frameEntries.asReversed()) {
                     val rect = measuredAnchors[selector] ?: continue
                     if (!rect.visible || rect.width <= 1f) continue
                     val exp = doc.anchorExpansions[selector] ?: AnchorExpansion()
                     val isExpanded = exp.extraWidth > 2f || exp.extraHeight > 2f
-                    if (!frameChromeVisible && !isExpanded) continue
                     val full = computeExpandedViewRect(rect, exp)
 
-                    // 1. Reset chip at top-right if expanded (only when chrome is visible)
-                    if (isExpanded && frameChromeVisible) {
-                        val chipRect = computeResetChipRect(full)
-                        val expandedTouchChip = RectF(
-                            chipRect.left - dpF(8f),
-                            chipRect.top - dpF(8f),
-                            chipRect.right + dpF(8f),
-                            chipRect.bottom + dpF(8f)
-                        )
-                        if (expandedTouchChip.contains(event.x, event.y)) {
-                            listener?.onAnchorResizeStarted(selector)
-                            invalidateInk()
-                            doc.anchorExpansions.remove(selector)
-                            listener?.onAnchorExpansionChanged(selector, 0f)
-                            listener?.onDocumentModified()
-                            showFrameChromeTemporarily()
-                            return true
-                        }
+                    val reset = computeResetChipRect(full).apply { inset(-dpF(5f), -dpF(5f)) }
+                    val axis = when {
+                        isExpanded && reset.contains(event.x, event.y) -> ResizeAxis.RESET
+                        hypot(event.x - full.right, event.y - full.bottom) <= hitSlop -> ResizeAxis.BOTH
+                        hypot(event.x - full.centerX(), event.y - full.bottom) <= hitSlop -> ResizeAxis.HEIGHT_ONLY
+                        else -> continue
                     }
-
-                    // 2. Corner handle (width + height)
-                    if (hypot(event.x - full.right, event.y - full.bottom) <= hitSlop) {
-                        listener?.onAnchorResizeStarted(selector)
-                        resizingSelector = selector
-                        resizeAxis = ResizeAxis.BOTH
-                        resizeStartViewX = event.x
-                        resizeStartViewY = event.y
-                        resizeInitExtraW = exp.extraWidth
-                        resizeInitExtraH = exp.extraHeight
-                        activeAnchorSelector = selector
-                        invalidateInk()
-                        showFrameChromeTemporarily()
-                        return true
-                    }
-
-                    // 3. Bottom-center handle (height)
-                    val bottomCenterX = (full.left + full.right) * 0.5f
-                    if (hypot(event.x - bottomCenterX, event.y - full.bottom) <= hitSlop) {
-                        listener?.onAnchorResizeStarted(selector)
-                        resizingSelector = selector
-                        resizeAxis = ResizeAxis.HEIGHT_ONLY
-                        resizeStartViewX = event.x
-                        resizeStartViewY = event.y
-                        resizeInitExtraW = exp.extraWidth
-                        resizeInitExtraH = exp.extraHeight
-                        activeAnchorSelector = selector
-                        invalidateInk()
-                        showFrameChromeTemporarily()
-                        return true
-                    }
+                    resizingSelector = selector
+                    resizeAxis = axis
+                    resizeStartViewX = event.x
+                    resizeStartViewY = event.y
+                    resizeOriginal = doc.anchorExpansions[selector]
+                    resizeInitExtraW = exp.extraWidth
+                    resizeInitExtraH = exp.extraHeight
+                    frameMoved = false
+                    activeAnchorSelector = selector
+                    invalidateInk()
+                    showFrameChromeTemporarily()
+                    return true
                 }
                 return false
             }
             MotionEvent.ACTION_MOVE -> {
                 val selector = resizingSelector ?: return false
+                if (!frameMoved) {
+                    if (hypot(event.x - resizeStartViewX, event.y - resizeStartViewY) <= frameTouchSlop) return true
+                    frameMoved = true
+                    if (resizeAxis != ResizeAxis.RESET) listener?.onAnchorResizeStarted(selector)
+                }
+                if (resizeAxis == ResizeAxis.RESET) return true
                 val rect = measuredAnchors[selector]
                 val dxCss = (event.x - resizeStartViewX) / webScale.coerceAtLeast(0.25f)
                 val dyCss = (event.y - resizeStartViewY) / webScale.coerceAtLeast(0.25f)
@@ -717,17 +698,26 @@ class InkOverlayView @JvmOverloads constructor(
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 val selector = resizingSelector ?: return false
-                val exp = doc.anchorExpansions[selector]
-                val finalH = if (exp != null && exp.extraWidth < 4f && exp.extraHeight < 4f) {
-                    doc.anchorExpansions.remove(selector)
-                    0f
-                } else {
-                    exp?.extraHeight ?: 0f
-                }
+                val cancelled = event.actionMasked == MotionEvent.ACTION_CANCEL
+                val reset = resizeAxis == ResizeAxis.RESET
+                val tapped = !frameMoved &&
+                    hypot(event.x - resizeStartViewX, event.y - resizeStartViewY) <= frameTouchSlop
                 resizingSelector = null
                 resizeAxis = ResizeAxis.NONE
+                if ((reset && (cancelled || !tapped)) || (!reset && !frameMoved)) {
+                    showFrameChromeTemporarily()
+                    return true
+                }
+                if (reset) listener?.onAnchorResizeStarted(selector)
+                val final = when {
+                    cancelled -> resizeOriginal
+                    reset -> null
+                    else -> doc.anchorExpansions[selector]?.takeIf { it.extraWidth >= 4f || it.extraHeight >= 4f }
+                }
+                if (final == null) doc.anchorExpansions.remove(selector)
+                else doc.anchorExpansions[selector] = final
                 invalidateInk()
-                listener?.onAnchorExpansionChanged(selector, finalH)
+                listener?.onAnchorExpansionChanged(selector, final?.extraHeight ?: 0f)
                 listener?.onDocumentModified()
                 showFrameChromeTemporarily()
                 return true

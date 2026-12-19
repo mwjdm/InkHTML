@@ -32,6 +32,7 @@ async function check(browser) {
     const hits=['#first','#second','#inside','#item','td'].map(sel=>pick(sel))
     hits.push(pick('#first',770))
     const title=pick('h3'), after=pick('#card > div:nth-of-type(2)')
+    window.cleanCard=document.querySelector("#card").innerHTML
     const old=api.blocksBelow('#first',['#card'])
     api.queryAnchors(JSON.stringify(['#first','#second',after]))
     const y=()=>rects[1].top
@@ -52,6 +53,35 @@ async function check(browser) {
   assert.equal(data.movedInk,data.moved)
   assert.equal(data.restoredInk,0)
   assert.equal(data.stable,'Following block')
+  const switched=await page.evaluate(async () => {
+    const api=window.__InkHtmlBridge
+    const card=document.querySelector('#card')
+    const keys=JSON.stringify(['#second','#first'])
+    const probe=()=>{
+      api.queryAnchors(keys)
+      return [rects[0].top,document.querySelector('[data-stroke-id="ink"]').getBoundingClientRect().top,
+        card.querySelectorAll('.inkhtml-dom-spacer').length]
+    }
+    const original=probe()
+    api.setSpacer('#first',106.8)
+    const expanded=probe()
+    card.hidden=true
+    api.queryAnchors(keys)
+    card.hidden=false
+    const afterShow=probe()
+    card.innerHTML=window.cleanCard
+    await new Promise(resolve=>setTimeout(resolve,100))
+    const afterReplace=probe()
+    api.setSpacer('#first',0)
+    card.innerHTML=window.cleanCard
+    await new Promise(resolve=>setTimeout(resolve,100))
+    return {original,expanded,afterShow,afterReplace,reset:probe()}
+  })
+  console.log(switched)
+  assert.equal(switched.expanded[2],1)
+  assert.deepEqual(switched.afterShow,switched.expanded)
+  assert.deepEqual(switched.afterReplace,switched.expanded)
+  assert.deepEqual(switched.reset,switched.original)
   const cdp=await page.context().newCDPSession(page)
   await cdp.send('Emulation.setPageScaleFactor',{pageScaleFactor:2})
   await cdp.send('Input.synthesizeScrollGesture',{x:360,y:350,xDistance:-320,yDistance:0,gestureSourceType:'touch',speed:1600})

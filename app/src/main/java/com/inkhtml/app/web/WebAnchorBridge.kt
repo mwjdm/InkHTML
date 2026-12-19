@@ -978,6 +978,25 @@ class WebAnchorBridge(
 
               var layoutWidthCss = 0;
               var trackedSelectors = '[]';
+              // Panel switches may hide the existing nodes or replace them entirely.
+              // Restore layout before measuring any downstream anchor.
+              var spacerHeights = new Map();
+              function restoreSpacers() {
+                spacerHeights.forEach(function(height, key) {
+                  var el;
+                  try { el = document.querySelector(splitAnchorKey(key).rawSel); } catch (e) { return; }
+                  if (!el || !isVisible(el) || isDynamicOverlayElement(el)) return;
+                  if (el.tagName === 'TR') {
+                    if (el.getAttribute('data-ink-extra-h') !== height.toFixed(1)) applySpacerInternal(key, height);
+                    return;
+                  }
+                  var existing = findSpacerFor(el, key);
+                  if (!existing || existing.node.style.display === 'none' ||
+                      Math.abs(parseFloat(existing.node.style.height) - height) > 0.1) {
+                    applySpacerInternal(key, height);
+                  }
+                });
+              }
               window.__InkHtmlBridge = {
                 blocksBelow: blocksBelow,
                 applyLockedViewport: function(lockedW, viewWDp, zoomExtra) {
@@ -1007,6 +1026,8 @@ class WebAnchorBridge(
                 },
                 setSpacer: function(sel, extraH) {
                   try {
+                    if (extraH > 2) spacerHeights.set(sel, extraH);
+                    else spacerHeights.delete(sel);
                     applySpacerInternal(sel, extraH);
                     syncDomInkOverlaysImmediate();
                     // Read actual reflow in this JS turn, without a round trip
@@ -1018,6 +1039,7 @@ class WebAnchorBridge(
                   try {
                     var map = JSON.parse(mapJson || '{}');
                     Object.keys(map).forEach(function(sel) {
+                      if (map[sel] > 2) spacerHeights.set(sel, map[sel]);
                       applySpacerInternal(sel, map[sel]);
                     });
                     notifyMutatedImmediate();
@@ -1075,6 +1097,7 @@ class WebAnchorBridge(
                 },
                 queryAnchors: function(selectorsJson) {
                   try {
+                    restoreSpacers();
                     trackedSelectors = selectorsJson;
                     var list = JSON.parse(selectorsJson);
                     var out = [];
@@ -1273,6 +1296,7 @@ class WebAnchorBridge(
                           domInkMap[key] = svg;
                           createdFreshSvg = true;
                         }
+                        svg._inkPlacement = { ex:grp.ex, ew:grp.ew };
                         svg._inkTargetEl = el;
                         svg._inkHostEl = host;
                         svg._inkContentKey = parsed.contentKey || '';
@@ -1817,14 +1841,32 @@ class WebAnchorBridge(
 
               function syncDomInkOverlaysImmediate() {
                 scheduleClampDropdowns();
+                restoreSpacers();
                 runInternalDomMutation(function() {
                   var keys = Object.keys(domInkMap);
                   for (var i = 0; i < keys.length; i++) {
                     var svg = domInkMap[keys[i]];
-                    if (!svg || !svg.isConnected) continue;
+                    if (!svg) continue;
                     var el = svg._inkTargetEl;
                     var host = svg._inkHostEl;
-                    if (!el || !el.isConnected) continue;
+                    if (!svg.isConnected || !el || !el.isConnected) {
+                      if (svg.isConnected) svg.remove();
+                      try {
+                        el = svg._inkIsDocRoot ? document.body : document.querySelector(splitAnchorKey(keys[i]).rawSel);
+                      } catch (e) { continue; }
+                      if (!el || !isVisible(el)) continue;
+                      host = chooseInkHost(el, svg._inkPlacement);
+                      if (!host || !host.isConnected) continue;
+                      if (host !== document.body && host !== document.documentElement &&
+                          getComputedStyle(host).position === 'static') {
+                        host.style.position = 'relative';
+                        host.setAttribute('data-ink-rel', '1');
+                      }
+                      host.appendChild(svg);
+                      svg._inkTargetEl = el;
+                      svg._inkHostEl = host;
+                      positionInkSvg(svg, el, host);
+                    }
                     if (svg._inkContentKey) {
                       var wantDisp = (computeOverlayContentKey(el) === svg._inkContentKey) ? '' : 'none';
                       setStyleIfChanged(svg, 'display', wantDisp);
