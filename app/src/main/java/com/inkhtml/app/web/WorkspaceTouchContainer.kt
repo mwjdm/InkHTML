@@ -532,6 +532,9 @@ class WorkspaceTouchContainer @JvmOverloads constructor(
         // A second palm contact must never reactivate an already rejected gesture.
         if (!browsing) {
             if (isStylusEvent && event.actionMasked == MotionEvent.ACTION_DOWN) {
+                // Deliver stylus samples as they arrive. View invalidations still
+                // coalesce at vsync, and fingers keep normal batched dispatch.
+                requestUnbufferedDispatch(event)
                 stopFingerGesture(event)
                 palmRejectedFingerActive = true
             } else if (!isStylusEvent) {

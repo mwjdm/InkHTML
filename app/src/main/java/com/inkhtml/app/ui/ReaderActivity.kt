@@ -473,7 +473,6 @@ class ReaderActivity : AppCompatActivity(), InkOverlayView.Listener, FloatingInk
             onAnchorResolved = { strokeId, layerId, anchor ->
                 binding.inkOverlayView.attachAnchorToStroke(strokeId, layerId, anchor)
                 refreshAllDomAnchors()
-                scheduleDomInkSync(immediate = true)
             },
             onAnchorsMeasured = { rects: Map<String, MeasuredAnchorRect> ->
                 binding.inkOverlayView.updateMeasuredAnchors(rects)
@@ -1082,7 +1081,8 @@ class ReaderActivity : AppCompatActivity(), InkOverlayView.Listener, FloatingInk
 
     private fun refreshLayerButton() {
         val layer = inkDoc.activeLayer()
-        binding.btnLayers.text = "${layer.name} (${layer.strokes.size})"
+        val label = "${layer.name} (${layer.strokes.size})"
+        if (binding.btnLayers.text.toString() != label) binding.btnLayers.text = label
     }
 
     private fun refreshAllDomAnchors() {

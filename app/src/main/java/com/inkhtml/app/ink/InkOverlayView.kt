@@ -8,6 +8,7 @@ import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.RenderNode
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.os.Handler
@@ -51,6 +52,16 @@ class InkOverlayView @JvmOverloads constructor(
 
     var listener: Listener? = null
 
+    // Record in screen coordinates. Keep DARKEN blending against the WebView:
+    // this is a display list, not an isolated bitmap or compositing layer.
+    private val settledInk = RenderNode("Settled ink")
+    private var inkDirty = true
+
+    private fun invalidateInk() {
+        inkDirty = true
+        invalidate()
+    }
+
     var inkDocument: InkDocument? = null
         set(value) {
             if (field?.docId != value?.docId) {
@@ -61,7 +72,7 @@ class InkOverlayView @JvmOverloads constructor(
             field = value
             selectedStrokeIds.clear()
             notifyLassoChanged()
-            invalidate()
+            invalidateInk()
         }
 
     var brushSettings: BrushSettings = BrushSettings()
@@ -93,13 +104,13 @@ class InkOverlayView @JvmOverloads constructor(
     var inkVisible: Boolean = true
         set(value) {
             field = value
-            invalidate()
+            invalidateInk()
         }
 
     var highlighterMaskMode: Boolean = false
         set(value) {
             field = value
-            invalidate()
+            invalidateInk()
         }
 
     // Synchronized WebView viewport transform
@@ -187,9 +198,10 @@ class InkOverlayView @JvmOverloads constructor(
     var onDomInkNeedsSync: (() -> Unit)? = null
 
     fun updateDomRenderedInk(strokeIds: Set<String>, paperSelectors: Set<String>) {
+        if (domRenderedStrokeIds == strokeIds && domRenderedPaperSelectors == paperSelectors) return
         domRenderedStrokeIds = strokeIds.toMutableSet()
         domRenderedPaperSelectors = paperSelectors
-        invalidate()
+        invalidateInk()
     }
 
     fun getSelectedStrokeIds(): Set<String> = selectedStrokeIds.toSet()
@@ -432,21 +444,25 @@ class InkOverlayView @JvmOverloads constructor(
             if (selectedStrokeIds.isNotEmpty()) {
                 notifyLassoChanged()
             }
-            invalidate()
+            invalidateInk()
         }
     }
 
     fun updateLayoutScroll(lx: Float, ly: Float) {
+        if (hasLayoutScroll && layoutScrollX == lx && layoutScrollY == ly) return
         layoutScrollX = lx
         layoutScrollY = ly
         hasLayoutScroll = true
         if (measuredAnchors.values.any { it.visible && it.isFixed }) {
-            invalidate()
+            invalidateInk()
         }
     }
 
     fun updateBaseScale(scale: Float) {
-        baseWebScale = scale.coerceAtLeast(0.1f)
+        val next = scale.coerceAtLeast(0.1f)
+        if (next == baseWebScale) return
+        baseWebScale = next
+        invalidateInk()
     }
 
     fun syncViewportImmediate(
@@ -457,6 +473,10 @@ class InkOverlayView @JvmOverloads constructor(
         paperLeft: Float = paperLeftPx,
         paperWidth: Float = paperWidthPx
     ) {
+        if (webScrollX == scrollX.toFloat() && webScrollY == scrollY.toFloat() &&
+            webScale == scale.coerceAtLeast(0.1f) && extraPanX == panX &&
+            paperLeftPx == paperLeft && paperWidthPx == paperWidth) return
+        inkDirty = true
         webScrollX = scrollX.toFloat()
         webScrollY = scrollY.toFloat()
         webScale = scale.coerceAtLeast(0.1f)
@@ -466,8 +486,9 @@ class InkOverlayView @JvmOverloads constructor(
     }
 
     fun updateMeasuredAnchors(rects: Map<String, MeasuredAnchorRect>) {
+        if (measuredAnchors == rects) return
         measuredAnchors = rects
-        invalidate()
+        invalidateInk()
     }
 
     private fun orderedVisibleExpandedSelectors(doc: InkDocument): List<String> {
@@ -597,6 +618,7 @@ class InkOverlayView @JvmOverloads constructor(
                             chipRect.bottom + dpF(8f)
                         )
                         if (expandedTouchChip.contains(event.x, event.y)) {
+                            invalidateInk()
                             doc.anchorExpansions.remove(selector)
                             listener?.onAnchorExpansionChanged(selector, 0f)
                             listener?.onDocumentModified()
@@ -614,6 +636,7 @@ class InkOverlayView @JvmOverloads constructor(
                         resizeInitExtraW = exp.extraWidth
                         resizeInitExtraH = exp.extraHeight
                         activeAnchorSelector = selector
+                        invalidateInk()
                         showFrameChromeTemporarily()
                         return true
                     }
@@ -628,6 +651,7 @@ class InkOverlayView @JvmOverloads constructor(
                         resizeInitExtraW = exp.extraWidth
                         resizeInitExtraH = exp.extraHeight
                         activeAnchorSelector = selector
+                        invalidateInk()
                         showFrameChromeTemporarily()
                         return true
                     }
@@ -657,7 +681,7 @@ class InkOverlayView @JvmOverloads constructor(
                     lastSpacerSyncTimeMs = now
                     listener?.onAnchorExpansionChanged(selector, newH)
                 }
-                invalidate()
+                invalidateInk()
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -671,6 +695,7 @@ class InkOverlayView @JvmOverloads constructor(
                 }
                 resizingSelector = null
                 resizeAxis = ResizeAxis.NONE
+                invalidateInk()
                 listener?.onAnchorExpansionChanged(selector, finalH)
                 listener?.onDocumentModified()
                 showFrameChromeTemporarily()
@@ -735,6 +760,9 @@ class InkOverlayView @JvmOverloads constructor(
         val stroke = layer.strokes[index]
         val strokeBounds = InkGeometry.computeRawBounds(stroke)
         var effectiveAnchor = anchor
+        // New strokes stay native until offscreen. Only changes to previously
+        // handed-off strokes can affect the existing SVG payload.
+        var syncInk = strokeId !in nativeStrokeIds
 
         if (!anchor.isCollapsible && !anchor.selector.contains("summary", ignoreCase = true)) {
             // Inherit nearby collapsible-card anchor when a stroke overflows or sits just outside the border
@@ -765,6 +793,7 @@ class InkOverlayView @JvmOverloads constructor(
                     abs(stroke.createdAt - other.createdAt) <= CLUSTER_TIME_WINDOW_MS &&
                     InkGeometry.boundsDistance(strokeBounds, InkGeometry.computeRawBounds(other)) <= CLUSTER_DISTANCE_CSS_PX
                 ) {
+                    if (other.id !in nativeStrokeIds) syncInk = true
                     layer.strokes[i] = other.copy(anchor = anchor)
                 }
             }
@@ -787,7 +816,8 @@ class InkOverlayView @JvmOverloads constructor(
         }
         lastStreakStrokeTimeMs = now
         activeAnchorSelector = sel
-        listener?.onDocumentModified()
+        invalidateInk()
+        listener?.onDocumentModified(syncInk)
 
         val exp = doc.anchorExpansions[sel]
         val isAlreadyExpanded = exp != null && (exp.extraWidth > 2f || exp.extraHeight > 2f)
@@ -913,18 +943,18 @@ class InkOverlayView @JvmOverloads constructor(
                             pendingAnchorStrokeIds.add(strokeId)
                             uiHandler.postDelayed({
                                 if (pendingAnchorStrokeIds.remove(strokeId)) {
-                                    onDomInkNeedsSync?.invoke()
+                                    invalidateInk()
                                 }
                             }, 240L)
-                            listener?.onDocumentModified()
+                            listener?.onDocumentModified(syncInk = false)
                             listener?.onRequestDomAnchor(strokeId, layer.id, buildAnchorSamplePoints(finalPoints))
                         }
                     } else {
-                        listener?.onDocumentModified()
+                        listener?.onDocumentModified(syncInk = false)
                     }
                 }
                 activePoints.clear()
-                invalidate()
+                invalidateInk()
             }
         }
         return true
@@ -1019,10 +1049,10 @@ class InkOverlayView @JvmOverloads constructor(
                                 pendingAnchorStrokeIds.add(strokeId)
                                 uiHandler.postDelayed({
                                     if (pendingAnchorStrokeIds.remove(strokeId)) {
-                                        onDomInkNeedsSync?.invoke()
+                                        invalidateInk()
                                     }
                                 }, 240L)
-                                listener?.onDocumentModified()
+                                listener?.onDocumentModified(syncInk = false)
                                 listener?.onRequestDomAnchor(
                                     strokeId,
                                     layer.id,
@@ -1034,12 +1064,12 @@ class InkOverlayView @JvmOverloads constructor(
                                 )
                             }
                         } else {
-                            listener?.onDocumentModified()
+                            listener?.onDocumentModified(syncInk = false)
                         }
                     }
                 }
                 activePoints.clear()
-                invalidate()
+                invalidateInk()
             }
         }
         return true
@@ -1066,7 +1096,7 @@ class InkOverlayView @JvmOverloads constructor(
                 eraseLayerSnapshot = layer.strokes.toList()
                 eraseDidModify = false
                 eraseAt(layer, docX, docY, eraserRadiusDoc)
-                invalidate()
+                invalidateInk()
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!isErasing) return false
@@ -1078,7 +1108,7 @@ class InkOverlayView @JvmOverloads constructor(
                     eraseAt(layer, hx, hy, eraserRadiusDoc)
                 }
                 eraseAt(layer, docX, docY, eraserRadiusDoc)
-                invalidate()
+                invalidateInk()
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (!isErasing) return false
@@ -1101,7 +1131,7 @@ class InkOverlayView @JvmOverloads constructor(
                 }
                 eraseLayerSnapshot = null
                 eraseDidModify = false
-                invalidate()
+                invalidateInk()
             }
         }
         if (erasedDomIds.isNotEmpty()) {
@@ -1196,7 +1226,7 @@ class InkOverlayView @JvmOverloads constructor(
                 notifyLassoChanged()
                 lassoMode = LassoGestureMode.DRAW_LOOP
                 lassoPathPoints = mutableListOf(StrokePoint(docX, docY))
-                invalidate()
+                invalidateInk()
             }
             MotionEvent.ACTION_MOVE -> {
                 when (lassoMode) {
@@ -1204,7 +1234,7 @@ class InkOverlayView @JvmOverloads constructor(
                         val last = lassoPathPoints.lastOrNull()
                         if (last == null || hypot(docX - last.x, docY - last.y) > 2f) {
                             lassoPathPoints.add(StrokePoint(docX, docY))
-                            invalidate()
+                            invalidateInk()
                         }
                     }
                     LassoGestureMode.DRAG_SELECTION -> {
@@ -1219,7 +1249,7 @@ class InkOverlayView @JvmOverloads constructor(
                             }
                         }
                         notifyLassoChanged()
-                        invalidate()
+                        invalidateInk()
                     }
                     LassoGestureMode.SCALE_SELECTION -> {
                         val origin = lassoOriginBoundsDoc ?: return true
@@ -1236,7 +1266,7 @@ class InkOverlayView @JvmOverloads constructor(
                             }
                         }
                         notifyLassoChanged()
-                        invalidate()
+                        invalidateInk()
                     }
                     LassoGestureMode.NONE -> Unit
                 }
@@ -1255,7 +1285,7 @@ class InkOverlayView @JvmOverloads constructor(
                         }
                         lassoPathPoints.clear()
                         notifyLassoChanged()
-                        invalidate()
+                        invalidateInk()
                     }
                     LassoGestureMode.DRAG_SELECTION, LassoGestureMode.SCALE_SELECTION -> {
                         val afterById = layer.strokes
@@ -1300,7 +1330,7 @@ class InkOverlayView @JvmOverloads constructor(
         if (after.isNotEmpty()) {
             undoManager.record(InkAction.BatchUpdateStrokes(layer.id, before, after))
             listener?.onDocumentModified()
-            invalidate()
+            invalidateInk()
         }
     }
 
@@ -1326,7 +1356,7 @@ class InkOverlayView @JvmOverloads constructor(
             selectedStrokeIds.addAll(newIds)
             notifyLassoChanged()
             listener?.onDocumentModified()
-            invalidate()
+            invalidateInk()
         }
     }
 
@@ -1347,7 +1377,7 @@ class InkOverlayView @JvmOverloads constructor(
             selectedStrokeIds.clear()
             notifyLassoChanged()
             listener?.onDocumentModified()
-            invalidate()
+            invalidateInk()
         }
     }
 
@@ -1355,7 +1385,7 @@ class InkOverlayView @JvmOverloads constructor(
         if (selectedStrokeIds.isNotEmpty()) {
             selectedStrokeIds.clear()
             notifyLassoChanged()
-            invalidate()
+            invalidateInk()
         }
     }
 
@@ -1366,7 +1396,7 @@ class InkOverlayView @JvmOverloads constructor(
             selectedStrokeIds.clear()
             notifyLassoChanged()
             listener?.onDocumentModified()
-            invalidate()
+            invalidateInk()
         }
         return changed
     }
@@ -1378,7 +1408,7 @@ class InkOverlayView @JvmOverloads constructor(
             selectedStrokeIds.clear()
             notifyLassoChanged()
             listener?.onDocumentModified()
-            invalidate()
+            invalidateInk()
         }
         return changed
     }
@@ -1392,7 +1422,7 @@ class InkOverlayView @JvmOverloads constructor(
         selectedStrokeIds.clear()
         notifyLassoChanged()
         listener?.onDocumentModified()
-        invalidate()
+        invalidateInk()
     }
 
     private fun extractPoint(event: MotionEvent, historyIndex: Int): StrokePoint {
@@ -1455,6 +1485,87 @@ class InkOverlayView @JvmOverloads constructor(
         super.onDraw(canvas)
         val doc = inkDocument ?: return
 
+        if (canvas.isHardwareAccelerated) {
+            if (inkDirty || !settledInk.hasDisplayList() ||
+                settledInk.width != width || settledInk.height != height
+            ) {
+                settledInk.setPosition(0, 0, width, height)
+                val recording = settledInk.beginRecording()
+                try {
+                    drawSettledInk(recording, doc)
+                } finally {
+                    settledInk.endRecording()
+                }
+                inkDirty = false
+            }
+            canvas.drawRenderNode(settledInk)
+        } else {
+            drawSettledInk(canvas, doc)
+        }
+        if (!inkVisible) return
+
+        // Visible DOM recognition frames + finger drag handles
+        drawAnchorRecognitionFrames(canvas, doc)
+
+        // Draw active in-progress stroke
+        if (isDrawingStroke && activePoints.isNotEmpty()) {
+            val tool = brushSettings.activeTool
+            val previewStroke = InkStroke(
+                id = "preview",
+                tool = tool,
+                color = when (tool) {
+                    ToolType.HIGHLIGHTER -> brushSettings.highlighterColor
+                    ToolType.SHAPE -> brushSettings.shapeColor
+                    else -> brushSettings.penColor
+                },
+                width = when (tool) {
+                    ToolType.HIGHLIGHTER -> brushSettings.highlighterWidth
+                    ToolType.SHAPE -> brushSettings.shapeWidth
+                    else -> brushSettings.penWidth
+                },
+                alpha = if (tool == ToolType.HIGHLIGHTER) 0.36f else 1f,
+                pressureEnabled = brushSettings.pressureEnabled && tool == ToolType.FOUNTAIN_PEN,
+                shapeType = if (tool == ToolType.SHAPE) brushSettings.shapeType else null,
+                points = activePoints
+            )
+            drawStroke(canvas, previewStroke, webScale, effectiveScrollX, webScrollY, 0f, 0f)
+        }
+
+        // Draw lasso loop
+        if (lassoMode == LassoGestureMode.DRAW_LOOP && lassoPathPoints.size >= 2) {
+            val loopPath = InkGeometry.buildSmoothPath(
+                lassoPathPoints, webScale, effectiveScrollX, webScrollY
+            )
+            canvas.drawPath(loopPath, lassoLoopPaint)
+        }
+
+        // Draw lasso selection box + scale handle
+        val activeLayer = doc.activeLayer()
+        val selectedBoundsDoc = getSelectedBoundsDoc(activeLayer)
+        if (selectedBoundsDoc != null) {
+            val vx1 = InkGeometry.toViewX(selectedBoundsDoc.left, webScale, effectiveScrollX)
+            val vy1 = InkGeometry.toViewY(selectedBoundsDoc.top, webScale, webScrollY)
+            val vx2 = InkGeometry.toViewX(selectedBoundsDoc.right, webScale, effectiveScrollX)
+            val vy2 = InkGeometry.toViewY(selectedBoundsDoc.bottom, webScale, webScrollY)
+            canvas.drawRect(vx1, vy1, vx2, vy2, selectionBoxPaint)
+            canvas.drawCircle(vx2, vy2, 12f, selectionHandlePaint)
+            canvas.drawCircle(vx2, vy2, 12f, selectionHandleStrokePaint)
+        }
+
+        // Draw eraser indicator ring
+        if (eraserCursorActive) {
+            canvas.drawCircle(eraserCursorViewX, eraserCursorViewY, brushSettings.eraserRadius, eraserCursorPaint)
+        } else if (hoverActive) {
+            val r = if (brushSettings.activeTool == ToolType.ERASER) {
+                brushSettings.eraserRadius
+            } else {
+                max(6f, (brushSettings.penWidth * webScale) * 0.6f)
+            }
+            canvas.drawCircle(hoverViewX, hoverViewY, r, hoverPaint)
+        }
+    }
+
+    private fun drawSettledInk(canvas: Canvas, doc: InkDocument) {
         // 1. Extended left/right margin paper canvas beyond the webpage
         drawExtendedMarginCanvas(canvas)
 
@@ -1549,66 +1660,6 @@ class InkOverlayView @JvmOverloads constructor(
                     }
                 }
             }
-        }
-
-        // Visible DOM recognition frames + finger drag handles
-        drawAnchorRecognitionFrames(canvas, doc)
-
-        // Draw active in-progress stroke
-        if (isDrawingStroke && activePoints.isNotEmpty()) {
-            val tool = brushSettings.activeTool
-            val previewStroke = InkStroke(
-                id = "preview",
-                tool = tool,
-                color = when (tool) {
-                    ToolType.HIGHLIGHTER -> brushSettings.highlighterColor
-                    ToolType.SHAPE -> brushSettings.shapeColor
-                    else -> brushSettings.penColor
-                },
-                width = when (tool) {
-                    ToolType.HIGHLIGHTER -> brushSettings.highlighterWidth
-                    ToolType.SHAPE -> brushSettings.shapeWidth
-                    else -> brushSettings.penWidth
-                },
-                alpha = if (tool == ToolType.HIGHLIGHTER) 0.36f else 1f,
-                pressureEnabled = brushSettings.pressureEnabled && tool == ToolType.FOUNTAIN_PEN,
-                shapeType = if (tool == ToolType.SHAPE) brushSettings.shapeType else null,
-                points = activePoints
-            )
-            drawStroke(canvas, previewStroke, webScale, effectiveScrollX, webScrollY, 0f, 0f)
-        }
-
-        // Draw lasso loop
-        if (lassoMode == LassoGestureMode.DRAW_LOOP && lassoPathPoints.size >= 2) {
-            val loopPath = InkGeometry.buildSmoothPath(
-                lassoPathPoints, webScale, effectiveScrollX, webScrollY
-            )
-            canvas.drawPath(loopPath, lassoLoopPaint)
-        }
-
-        // Draw lasso selection box + scale handle
-        val activeLayer = doc.activeLayer()
-        val selectedBoundsDoc = getSelectedBoundsDoc(activeLayer)
-        if (selectedBoundsDoc != null) {
-            val vx1 = InkGeometry.toViewX(selectedBoundsDoc.left, webScale, effectiveScrollX)
-            val vy1 = InkGeometry.toViewY(selectedBoundsDoc.top, webScale, webScrollY)
-            val vx2 = InkGeometry.toViewX(selectedBoundsDoc.right, webScale, effectiveScrollX)
-            val vy2 = InkGeometry.toViewY(selectedBoundsDoc.bottom, webScale, webScrollY)
-            canvas.drawRect(vx1, vy1, vx2, vy2, selectionBoxPaint)
-            canvas.drawCircle(vx2, vy2, 12f, selectionHandlePaint)
-            canvas.drawCircle(vx2, vy2, 12f, selectionHandleStrokePaint)
-        }
-
-        // Draw eraser indicator ring
-        if (eraserCursorActive) {
-            canvas.drawCircle(eraserCursorViewX, eraserCursorViewY, brushSettings.eraserRadius, eraserCursorPaint)
-        } else if (hoverActive) {
-            val r = if (brushSettings.activeTool == ToolType.ERASER) {
-                brushSettings.eraserRadius
-            } else {
-                max(6f, (brushSettings.penWidth * webScale) * 0.6f)
-            }
-            canvas.drawCircle(hoverViewX, hoverViewY, r, hoverPaint)
         }
     }
 
