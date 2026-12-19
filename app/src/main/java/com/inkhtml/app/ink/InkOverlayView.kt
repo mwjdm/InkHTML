@@ -47,6 +47,7 @@ class InkOverlayView @JvmOverloads constructor(
         fun onRequestDomAnchor(strokeId: String, layerId: String, samplePoints: List<Pair<Float, Float>>)
         fun onLassoSelectionChanged(hasSelection: Boolean, screenBounds: RectF?)
         fun onEraserTouchedEmptySpace()
+        fun onAnchorResizeStarted(selector: String)
         fun onAnchorExpansionChanged(selector: String, extraHeightCss: Float)
     }
 
@@ -140,6 +141,7 @@ class InkOverlayView @JvmOverloads constructor(
     private var frameChromeVisible: Boolean = false
     private var frameChromeAlpha: Float = 0f
     private var frameFadeAnimator: ValueAnimator? = null
+    private var fadingSelectors: List<String>? = null
     private var streakAnchorSelector: String? = null
     private var streakStrokeCount: Int = 0
     private var lastStreakStrokeTimeMs: Long = 0L
@@ -147,7 +149,7 @@ class InkOverlayView @JvmOverloads constructor(
     private val uiHandler = Handler(Looper.getMainLooper())
     private val hideFrameChromeRunnable = Runnable {
         if (frameChromeVisible && resizingSelector == null) {
-            hideFrameChromeImmediately()
+            fadeOutFrameChrome()
         }
     }
 
@@ -375,7 +377,29 @@ class InkOverlayView @JvmOverloads constructor(
         isFakeBoldText = true
     }
 
+    private fun fadeOutFrameChrome() {
+        if (!frameChromeVisible || fadingSelectors != null) return
+        if (frameChromeAlpha <= 0.01f) return hideFrameChromeImmediately()
+        fadingSelectors = inkDocument?.let { collectDisplayableFrameSelectors(it) }.orEmpty()
+        uiHandler.removeCallbacks(hideFrameChromeRunnable)
+        frameFadeAnimator?.cancel()
+        frameFadeAnimator = ValueAnimator.ofFloat(frameChromeAlpha, 0f).apply {
+            duration = 320L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                frameChromeAlpha = it.animatedValue as Float
+                if (frameChromeAlpha <= 0f) {
+                    frameChromeVisible = false
+                    fadingSelectors = null
+                }
+                invalidate()
+            }
+            start()
+        }
+    }
+
     private fun hideFrameChromeImmediately() {
+        fadingSelectors = null
         frameFadeAnimator?.cancel()
         frameFadeAnimator = null
         uiHandler.removeCallbacks(hideFrameChromeRunnable)
@@ -386,6 +410,10 @@ class InkOverlayView @JvmOverloads constructor(
     }
 
     private fun showFrameChromeTemporarily(slowFadeIn: Boolean = false) {
+        if (fadingSelectors != null) {
+            frameFadeAnimator?.cancel()
+            fadingSelectors = null
+        }
         lastChromeScrollY = webScrollY
         uiHandler.removeCallbacks(hideFrameChromeRunnable)
         uiHandler.postDelayed(hideFrameChromeRunnable, FRAME_CHROME_TIMEOUT_MS)
@@ -429,7 +457,7 @@ class InkOverlayView @JvmOverloads constructor(
             paperLeft != paperLeftPx || paperWidth != paperWidthPx
         ) {
             if (frameChromeVisible && resizingSelector == null && abs(sy - lastChromeScrollY) > dpF(28f)) {
-                hideFrameChromeImmediately()
+                fadeOutFrameChrome()
             }
             webScrollX = sx
             webScrollY = sy
@@ -598,7 +626,7 @@ class InkOverlayView @JvmOverloads constructor(
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                val frameEntries = collectDisplayableFrameSelectors(doc)
+                val frameEntries = fadingSelectors ?: collectDisplayableFrameSelectors(doc)
                 val hitSlop = dpF(32f)
                 for (selector in frameEntries.asReversed()) {
                     val rect = measuredAnchors[selector] ?: continue
@@ -618,6 +646,7 @@ class InkOverlayView @JvmOverloads constructor(
                             chipRect.bottom + dpF(8f)
                         )
                         if (expandedTouchChip.contains(event.x, event.y)) {
+                            listener?.onAnchorResizeStarted(selector)
                             invalidateInk()
                             doc.anchorExpansions.remove(selector)
                             listener?.onAnchorExpansionChanged(selector, 0f)
@@ -629,6 +658,7 @@ class InkOverlayView @JvmOverloads constructor(
 
                     // 2. Corner handle (width + height)
                     if (hypot(event.x - full.right, event.y - full.bottom) <= hitSlop) {
+                        listener?.onAnchorResizeStarted(selector)
                         resizingSelector = selector
                         resizeAxis = ResizeAxis.BOTH
                         resizeStartViewX = event.x
@@ -644,6 +674,7 @@ class InkOverlayView @JvmOverloads constructor(
                     // 3. Bottom-center handle (height)
                     val bottomCenterX = (full.left + full.right) * 0.5f
                     if (hypot(event.x - bottomCenterX, event.y - full.bottom) <= hitSlop) {
+                        listener?.onAnchorResizeStarted(selector)
                         resizingSelector = selector
                         resizeAxis = ResizeAxis.HEIGHT_ONLY
                         resizeStartViewX = event.x
@@ -751,6 +782,25 @@ class InkOverlayView @JvmOverloads constructor(
 
     private fun dpF(dp: Float): Float = dp * resources.displayMetrics.density
 
+    internal fun refineLegacyAnchors(blocks: List<AnchorBlock>) {
+        val doc = inkDocument ?: return
+        val byOwner = blocks.groupBy { it.owner }
+        var changed = false
+        for (layer in doc.layers) {
+            for (i in layer.strokes.indices) {
+                val stroke = layer.strokes[i]
+                val candidates = byOwner[stroke.anchor?.selector] ?: continue
+                val anchor = stroke.refineAnchor(candidates) ?: continue
+                layer.strokes[i] = stroke.copy(anchor = anchor)
+                changed = true
+            }
+        }
+        if (changed) {
+            invalidateInk()
+            listener?.onDocumentModified()
+        }
+    }
+
     fun attachAnchorToStroke(strokeId: String, layerId: String, anchor: DomAnchor) {
         val doc = inkDocument ?: return
         val layer = doc.layers.firstOrNull { it.id == layerId } ?: return
@@ -758,58 +808,19 @@ class InkOverlayView @JvmOverloads constructor(
         if (index < 0) return
 
         val stroke = layer.strokes[index]
-        val strokeBounds = InkGeometry.computeRawBounds(stroke)
-        var effectiveAnchor = anchor
-        // New strokes stay native until offscreen. Only changes to previously
-        // handed-off strokes can affect the existing SVG payload.
-        var syncInk = strokeId !in nativeStrokeIds
-
-        if (!anchor.isCollapsible && !anchor.selector.contains("summary", ignoreCase = true)) {
-            // Inherit nearby collapsible-card anchor when a stroke overflows or sits just outside the border
-            val nearbyCollapsible = layer.strokes
-                .asReversed()
-                .firstOrNull { other ->
-                    val otherSel = other.anchor?.selector
-                    other.id != strokeId &&
-                        otherSel != null &&
-                        other.anchor.isCollapsible &&
-                        measuredAnchors[otherSel]?.visible != false &&
-                        abs(stroke.createdAt - other.createdAt) <= CLUSTER_TIME_WINDOW_MS &&
-                        InkGeometry.boundsDistance(strokeBounds, InkGeometry.computeRawBounds(other)) <= CLUSTER_DISTANCE_CSS_PX
-                }
-            if (nearbyCollapsible?.anchor != null) {
-                effectiveAnchor = nearbyCollapsible.anchor
-            }
-        } else if (anchor.isCollapsible) {
-            // Upgrade immediately preceding nearby non-collapsible strokes of the same character/cluster
-            for (i in layer.strokes.indices) {
-                val other = layer.strokes[i]
-                val otherAnchor = other.anchor
-                if (other.id != strokeId &&
-                    otherAnchor != null &&
-                    !otherAnchor.isCollapsible &&
-                    !otherAnchor.selector.contains("summary", ignoreCase = true) &&
-                    !otherAnchor.selector.contains("@@") &&
-                    abs(stroke.createdAt - other.createdAt) <= CLUSTER_TIME_WINDOW_MS &&
-                    InkGeometry.boundsDistance(strokeBounds, InkGeometry.computeRawBounds(other)) <= CLUSTER_DISTANCE_CSS_PX
-                ) {
-                    if (other.id !in nativeStrokeIds) syncInk = true
-                    layer.strokes[i] = other.copy(anchor = anchor)
-                }
-            }
-        }
-
+        // Keep the block selected by the DOM. Nearby handwriting can belong
+        // to another paragraph that will move independently during expansion.
+        val syncInk = strokeId !in nativeStrokeIds
         pendingAnchorStrokeIds.remove(strokeId)
-        layer.strokes[index] = stroke.copy(anchor = effectiveAnchor)
-
+        layer.strokes[index] = stroke.copy(anchor = anchor)
         val now = System.currentTimeMillis()
-        val sel = effectiveAnchor.selector
+        val sel = anchor.selector
         val isSameStreak = (sel == streakAnchorSelector) && (now - lastStreakStrokeTimeMs <= BLUE_FRAME_STREAK_WINDOW_MS)
         if (isSameStreak) {
             streakStrokeCount += 1
         } else {
             if (sel != activeAnchorSelector) {
-                hideFrameChromeImmediately()
+                fadeOutFrameChrome()
             }
             streakAnchorSelector = sel
             streakStrokeCount = 1
@@ -1723,7 +1734,7 @@ class InkOverlayView @JvmOverloads constructor(
 
     private fun drawAnchorRecognitionFrames(canvas: Canvas, doc: InkDocument) {
         if (!showAnchorFrames || !frameChromeVisible || frameChromeAlpha <= 0.01f) return
-        val selectors = collectDisplayableFrameSelectors(doc)
+        val selectors = fadingSelectors ?: collectDisplayableFrameSelectors(doc)
         if (selectors.isEmpty()) return
         val alphaInt = (frameChromeAlpha * 255f).toInt().coerceIn(0, 255)
         val layerSave = if (alphaInt < 252) canvas.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), alphaInt) else -1
@@ -1955,8 +1966,6 @@ class InkOverlayView @JvmOverloads constructor(
     }
 
     companion object {
-        private const val CLUSTER_TIME_WINDOW_MS = 3500L
-        private const val CLUSTER_DISTANCE_CSS_PX = 24f
         private const val FRAME_CHROME_TIMEOUT_MS = 4000L
         private const val DEFAULT_BLUE_FRAME_STREAK_THRESHOLD = 8
         private const val BLUE_FRAME_STREAK_WINDOW_MS = 12_000L

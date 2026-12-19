@@ -41,11 +41,18 @@ app/src/main/java/com/inkhtml/app/
 
 | 层级 | 负责内容 | 关键机制 |
 | --- | --- | --- |
-| **原生层 (`InkOverlayView`)** | 1. 正在书写的当前笔画（120Hz 零延迟）<br>2. 等待锚点解析的暂态笔画（`pendingAnchorStrokeIds`）<br>3. 超出网页左右边界的留白笔记<br>4. 套索选中拖拽、悬停光标、橡皮圈、蓝框手柄 | 永远保持 `MATCH_PARENT × MATCH_PARENT` 覆盖整个画布；`effectiveScrollX = webScrollX + extraPanX - paperLeftPx`。 |
-| **DOM 层 (`WebAnchorBridge` 注入 SVG)** | 所有已锚定的页内笔画（含卡片、段落、表格行、`<details>`、动态弹窗、`__doc_root__` 兜底） | 挂载在锚定元素或非裁剪祖先容器内的 `<svg class="inkhtml-dom-ink-layer">`，不设高层 `z-index`，由浏览器合成器 120fps 原生处理侧栏/顶栏/弹窗遮挡与折叠跟随。 |
+| **原生层 (`InkOverlayView`)** | 1. 正在书写的笔画与尚未离屏的新笔迹<br>2. 等待锚点解析的暂态笔画（`pendingAnchorStrokeIds`）<br>3. 超出网页左右边界的留白笔记<br>4. 套索选中拖拽、悬停光标、橡皮圈、蓝框手柄 | 永远保持 `MATCH_PARENT × MATCH_PARENT` 覆盖整个画布；`effectiveScrollX = webScrollX + extraPanX - paperLeftPx`。 |
+| **DOM 层 (`WebAnchorBridge` 注入 SVG)** | 已交给网页绘制的页内笔画（含卡片、段落、表格行、`<details>`、动态弹窗、`__doc_root__` 兜底） | 挂载在锚定元素或非裁剪祖先容器内的 `<svg class="inkhtml-dom-ink-layer">`，不设高层 `z-index`，由浏览器合成器 120fps 原生处理侧栏/顶栏/弹窗遮挡与折叠跟随。 |
 
 - **DOM 局部坐标换算**：笔画点 `pt` 相对锚定元素 `border-box` 左上角的 CSS 坐标为 `(pt.x - anchor.initialRectLeft, pt.y - anchor.initialRectTop)`；SVG 定位通过 `elRect - hostRect - hostBorder + hostScroll` 做到 0px 偏移对齐。
 - **表格行特殊处理**：表格单元格统一归属至 `<tr>`；SVG 不直接插入 `<tr>/<table>`（避免匿名单元格异常），而是挂载到表格外层非裁剪容器；行向下扩展通过修改该行单元格 `padding-bottom` 实现（不增删 `<tr>`，避免后续行 `nth-of-type` 偏移与斑马纹错乱）。
+
+#### 蓝框与局部重排
+
+- `pickCanonicalAnchor` 优先保留动态弹窗和整行表格语义，正文选段落、标题、列表项等局部块。用锁定排版宽度判断页边，传给 `elementFromPoint` 的坐标减去布局滚动量。
+- 开始调整前，`blocksBelow` 采集下方子块相对旧容器的位置。`AnchorBlock.kt` 用相对偏移换算旧笔迹的初始锚点，保留笔画坐标。该步骤只在操作相关区域时运行。
+- `inkhtml-spacer` 不参与原网页的 `div:nth-of-type` 编号。每次更新留白后立即重测已跟踪的锚点，原生层根据新位置重录 RenderNode。蓝框动画单独绘制。抬手后提交完整的网页笔迹和自动保存。
+- 除 JVM 单测外，安装 Playwright 和 Chrome 后可在项目根目录运行 `node tools/test-blue-frame.cjs`，使用合成页面测试局部命中、缩放和平移、留白及 SVG 跟随。
 
 ### 2.2 巨大画布与统一缩放（`0.25x ~ 3.5x`）
 

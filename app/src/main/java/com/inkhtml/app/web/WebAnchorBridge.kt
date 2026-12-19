@@ -10,6 +10,7 @@ import com.google.gson.Gson
 import com.google.gson.JsonParser
 import com.google.gson.reflect.TypeToken
 import com.inkhtml.app.ink.InkGeometry
+import com.inkhtml.app.ink.AnchorBlock
 import com.inkhtml.app.model.AnchorExpansion
 import com.inkhtml.app.model.DomAnchor
 import com.inkhtml.app.model.FindMatchItem
@@ -87,6 +88,16 @@ class WebAnchorBridge(
             "window.__InkHtmlBridge && window.__InkHtmlBridge.queryAnchors($quoted);",
             null
         )
+    }
+
+    internal fun measureBlocksBelow(webView: WebView, selector: String, owners: Set<String>,
+                                    callback: (List<AnchorBlock>) -> Unit) {
+        if (owners.isEmpty()) return
+        val args = "${JSONObject.quote(selector)},${JSONArray(owners)}"
+        webView.evaluateJavascript("window.__InkHtmlBridge && window.__InkHtmlBridge.blocksBelow($args)") { raw ->
+            val blocks = runCatching { gson.fromJson(raw, Array<AnchorBlock>::class.java) }.getOrNull()
+            if (!blocks.isNullOrEmpty()) callback(blocks.toList())
+        }
     }
 
     fun setDomSpacerHeight(webView: WebView, selector: String, extraHeightCss: Float) {
@@ -667,93 +678,71 @@ class WebAnchorBridge(
                 return false;
               }
 
-              function isVisualCard(node) {
-                if (!node || node.nodeType !== 1 || isPageWrapper(node)) return false;
-                var tag = node.tagName;
-                if (tag === 'DETAILS' || /^(TD|TH|TR|TBODY|THEAD|TFOOT)$/i.test(tag)) return false; // Handled directly by Rules 1 & 1.5
-                var r = node.getBoundingClientRect();
-                var maxH = Math.max(850, window.innerHeight * 0.92);
-                if (r.width < 80 || r.height < 40 || r.height > maxH || r.width > window.innerWidth * 0.98) {
-                  return false;
-                }
-                var cls = (typeof node.className === 'string') ? node.className : '';
-                if (/(^|\s)(card|callout|alert|admonition|question|quiz|accordion-item|hero|banner|note-box)(\s|$)/i.test(cls)) {
-                  return true;
-                }
-                if (tag === 'FIELDSET' || tag === 'BLOCKQUOTE' || tag === 'PRE' || tag === 'TABLE' || tag === 'FIGURE') {
-                  return true;
-                }
-                var st = window.getComputedStyle(node);
-                var hasBorder = parseFloat(st.borderTopWidth) >= 1 && st.borderTopStyle !== 'none';
-                var hasShadow = st.boxShadow && st.boxShadow !== 'none';
-                var bg = st.backgroundColor;
-                var hasBg = bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent';
-                return hasBorder || hasShadow || hasBg;
+              // Prefer the smallest meaningful block. Inline markup (links, bold,
+              // highlights) must never split the stroke count of one paragraph.
+              var localBlocks = 'p,li,dt,dd,pre,blockquote,summary,h1,h2,h3,h4,h5,h6,figcaption';
+              function localBlock(el) {
+                if (!el) return null;
+                var row = el.closest('tr');
+                if (row) return row;
+                var block = el.closest(localBlocks);
+                if (block && !isPageWrapper(block)) return block;
+                return null;
               }
 
               function pickCanonicalAnchor(docX, docY) {
+                // Chromium hit tests use layout viewport coordinates, including
+                // when pinch zoom has panned within the visual viewport.
                 var vx = docX - window.scrollX;
                 var vy = docY - window.scrollY;
                 var el = document.elementFromPoint(vx, vy);
                 if (!el) return null;
+                var overlay = findDynamicOverlayContainer(el);
+                if (overlay) return overlay;
+                var hit = localBlock(el);
+                if (hit) return hit;
 
-                var spacerEl = el.closest ? el.closest('.inkhtml-dom-spacer') : null;
-                if (spacerEl) {
-                  var afterFor = spacerEl.getAttribute('data-ink-after-for');
-                  if (afterFor) {
-                    var parsedAfter = splitAnchorKey(afterFor);
-                    var owner = null;
-                    try { owner = document.querySelector(parsedAfter.rawSel); } catch (e) {}
-                    if (owner) el = owner;
-                  } else if (spacerEl.parentElement) {
-                    el = spacerEl.parentElement;
-                  }
+                // Probe through padding next to a line without crossing into a
+                // sibling card. Blank space between lines gets a small tolerance.
+                var scope = el.closest('div,section,article,aside,details,main') || el;
+                var near = [[0,-5],[0,5],[24,0],[-24,0],[56,0],[-56,0]];
+                for (var i = 0; i < near.length; i++) {
+                  var candidate = localBlock(document.elementFromPoint(vx + near[i][0], vy + near[i][1]));
+                  if (candidate && scope.contains(candidate) && !findDynamicOverlayContainer(candidate)) return candidate;
                 }
-
-                // Rule 0: Highest priority for dynamic popovers/modals/tooltips/dialogs
-                var overlayEl = findDynamicOverlayContainer(el);
-                if (overlayEl) {
-                  return overlayEl;
-                }
-
-                // Rule 1: Unify everything inside an open <details> to the <details> element itself
-                var detailsEl = el.closest ? el.closest('details') : null;
-                if (detailsEl) {
-                  if (detailsEl.open) {
-                    return detailsEl;
-                  }
-                  var sumEl = el.closest ? el.closest('summary') : null;
-                  return sumEl || detailsEl;
-                }
-
-                // Rule 1.5: Always unify table cells (TD/TH) to their parent row (TR)
-                var trEl = el.closest ? el.closest('tr') : null;
-                if (trEl) {
-                  return trEl;
-                }
-
-                // Rule 2: Walk upward inside the current section/panel to find the outermost visual card
                 var cur = el;
-                var outermostCard = null;
                 while (cur && !isPageWrapper(cur)) {
-                  if (cur.tagName === 'DETAILS') break;
-                  if (isVisualCard(cur)) {
-                    outermostCard = cur;
-                  }
+                  if (cur.matches('div,section,article,aside,details,figure,canvas,fieldset,[data-ink-id]') &&
+                      getComputedStyle(cur).display !== 'inline') return cur;
                   cur = cur.parentElement;
                 }
-                if (outermostCard) return outermostCard;
+                return scope;
+              }
 
-                // Rule 3: Fallback to nearest semantic block for plain non-card HTML
-                var blockTags = { P:1, DIV:1, SECTION:1, ARTICLE:1, LI:1, TR:1, BLOCKQUOTE:1, PRE:1, H1:1, H2:1, H3:1, H4:1, TABLE:1, FIGURE:1, CANVAS:1 };
-                cur = el;
-                while (cur && !isPageWrapper(cur)) {
-                  if (cur.id || cur.getAttribute('data-ink-id') || blockTags[cur.tagName]) {
-                    return cur;
+              // Before inserting paper, locate old section-level ink relative
+              // to the original section. Never infer a displacement from the
+              // requested spacer height (margins, tables and grids can differ).
+              function blocksBelow(sel, owners) {
+                var target = document.querySelector(splitAnchorKey(sel).rawSel);
+                var out = [];
+                if (!target || !isVisible(target) || findDynamicOverlayContainer(target)) return out;
+                var boundary = target.getBoundingClientRect().bottom;
+                for (var owner = target.parentElement; owner && !isPageWrapper(owner); owner = owner.parentElement) {
+                  var key = buildSelector(owner);
+                  if (owners.indexOf(key) < 0) continue;
+                  var base = owner.getBoundingClientRect();
+                  var blocks = owner.querySelectorAll(localBlocks + ',tr,div,aside,figure');
+                  for (var i = 0; i < blocks.length; i++) {
+                    var b = blocks[i];
+                    if (target.contains(b) || isInternalNode(b) || b.closest('tr') && b.tagName !== 'TR') continue;
+                    var r = b.getBoundingClientRect();
+                    if (r.top < boundary - 0.5 || r.height < 1 || r.width < 1 || !isVisible(b) ||
+                        findDynamicOverlayContainer(b) || isFixedInViewport(b)) continue;
+                    out.push({ owner:key, selector:buildSelector(b), x:r.left-base.left, y:r.top-base.top,
+                               width:r.width, height:r.height, collapsible:isInsideCollapsibleBody(b) });
                   }
-                  cur = cur.parentElement;
                 }
-                return el;
+                return out;
               }
 
               function canHoldChildSpacer(el) {
@@ -862,7 +851,8 @@ class WebAnchorBridge(
                     }
                     return;
                   }
-                  var node = existing ? existing.node : document.createElement('div');
+                  // A div here shifts later div:nth-of-type anchors.
+                  var node = existing ? existing.node : document.createElement('inkhtml-spacer');
                   if (node.className !== 'inkhtml-dom-spacer') node.className = 'inkhtml-dom-spacer';
                   styleSpacerNode(node, extraH);
                   if (!existing) {
@@ -986,11 +976,15 @@ class WebAnchorBridge(
                 }
               }
 
+              var layoutWidthCss = 0;
+              var trackedSelectors = '[]';
               window.__InkHtmlBridge = {
+                blocksBelow: blocksBelow,
                 applyLockedViewport: function(lockedW, viewWDp, zoomExtra) {
                   try {
                     if (!lockedW || lockedW < 200 || !viewWDp || viewWDp < 100) return;
                     var wInt = Math.round(lockedW);
+                    layoutWidthCss = wInt;
                     var fitScale = viewWDp / wInt;
                     var extra = (zoomExtra && zoomExtra > 1.0) ? zoomExtra : 1.0;
                     var targetScale = +(fitScale * extra).toFixed(4);
@@ -1014,7 +1008,10 @@ class WebAnchorBridge(
                 setSpacer: function(sel, extraH) {
                   try {
                     applySpacerInternal(sel, extraH);
-                    notifyMutatedImmediate();
+                    syncDomInkOverlaysImmediate();
+                    // Read actual reflow in this JS turn, without a round trip
+                    // through the Android UI queue for each drag sample.
+                    this.queryAnchors(trackedSelectors);
                   } catch (e) {}
                 },
                 applyAllSpacers: function(mapJson) {
@@ -1031,65 +1028,35 @@ class WebAnchorBridge(
                     var pts = JSON.parse(pointsJson);
                     if (!pts || pts.length === 0) return;
 
-                    var pageCssW = (window.visualViewport && window.visualViewport.width) ? window.visualViewport.width : window.innerWidth;
+                    var pageCssW = layoutWidthCss || document.documentElement.clientWidth || window.innerWidth;
                     var chosen = null;
-                    var chosenX = pts[0][0];
-                    var chosenY = pts[0][1];
-                    var isCollapsible = false;
-
-                    // Margin stroke outside [0, pageCssW]: clamp probe X inside page and bind to non-collapsible block at same Y
+                    var chosenX = pts[0][0], chosenY = pts[0][1];
                     var allOutsideX = pts.every(function(pt) { return pt[0] < 0 || pt[0] > pageCssW; });
                     if (allOutsideX) {
-                      var probeX = Math.min(Math.max(24, pageCssW - 24), Math.max(24, chosenX));
-                      var marginEl = pickCanonicalAnchor(probeX, chosenY);
-                      while (marginEl && marginEl !== document.body && isInsideCollapsibleBody(marginEl)) {
-                        marginEl = marginEl.parentElement;
+                      var probeX = Math.min(pageCssW - 24, Math.max(24, chosenX));
+                      chosen = pickCanonicalAnchor(probeX, chosenY);
+                      while (chosen && chosen !== document.body && isInsideCollapsibleBody(chosen)) {
+                        chosen = chosen.parentElement;
                       }
-                      chosen = marginEl || document.body;
-                      chosenX = probeX;
-                      isCollapsible = false;
                     } else {
-                      // Priority 0: Prefer dynamic overlay (popover/modal/tooltip) above all else
-                      for (var p = 0; p < pts.length; p++) {
-                        var candOv = pickCanonicalAnchor(pts[p][0], pts[p][1]);
-                        if (candOv && isDynamicOverlayElement(candOv)) {
-                          chosen = candOv;
-                          chosenX = pts[p][0];
-                          chosenY = pts[p][1];
-                          isCollapsible = true;
-                          break;
+                      var best = -1;
+                      var votes = new Map();
+                      for (var i = 0; i < pts.length; i++) {
+                        var hit = pickCanonicalAnchor(pts[i][0], pts[i][1]);
+                        if (!hit) continue;
+                        var count = (votes.get(hit) || 0) + 1;
+                        votes.set(hit, count);
+                        var score = (isDynamicOverlayElement(hit) ? 100 : localBlock(hit) ? 10 : 0) + count;
+                        if (score > best) {
+                          best = score;
+                          chosen = hit;
+                          chosenX = pts[i][0];
+                          chosenY = pts[i][1];
                         }
                       }
-
-                      // Priority 1: Prefer collapsible/tab container body if start point or any sample point hits it
-                      if (!chosen) {
-                        for (var i = 0; i < pts.length; i++) {
-                          var candCol = pickCanonicalAnchor(pts[i][0], pts[i][1]);
-                          if (candCol && isInsideCollapsibleBody(candCol)) {
-                            chosen = candCol;
-                            chosenX = pts[i][0];
-                            chosenY = pts[i][1];
-                            isCollapsible = true;
-                            break;
-                          }
-                        }
-                      }
-
-                      // Priority 2: Otherwise anchor to start point (with fallback to other sample points)
-                      if (!chosen) {
-                        for (var j = 0; j < pts.length; j++) {
-                          var normalEl = pickCanonicalAnchor(pts[j][0], pts[j][1]);
-                          if (normalEl) {
-                            chosen = normalEl;
-                            chosenX = pts[j][0];
-                            chosenY = pts[j][1];
-                            isCollapsible = isInsideCollapsibleBody(normalEl);
-                            break;
-                          }
-                        }
-                      }
-                      if (!chosen) chosen = document.body;
                     }
+                    if (!chosen) chosen = document.body;
+                    var isCollapsible = isInsideCollapsibleBody(chosen);
 
                     var sel = buildSelector(chosen);
                     if (!sel) return;
@@ -1108,6 +1075,7 @@ class WebAnchorBridge(
                 },
                 queryAnchors: function(selectorsJson) {
                   try {
+                    trackedSelectors = selectorsJson;
                     var list = JSON.parse(selectorsJson);
                     var out = [];
                     var seenKeys = {};

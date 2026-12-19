@@ -1210,9 +1210,22 @@ class ReaderActivity : AppCompatActivity(), InkOverlayView.Listener, FloatingInk
         showHud("擦到空白处，已切回：${toolLabel(targetTool)}")
     }
 
+    override fun onAnchorResizeStarted(selector: String) {
+        val layers = inkDoc.layers
+        val owners = layers.asSequence().flatMap { it.strokes.asSequence() }
+            .mapNotNull { it.anchor?.selector }.toSet()
+        webAnchorBridge.measureBlocksBelow(binding.inkWebView, selector, owners) { blocks ->
+            if (!isDestroyed && !isFinishing && inkDoc.layers === layers) {
+                binding.inkOverlayView.refineLegacyAnchors(blocks)
+                refreshAllDomAnchors()
+            }
+        }
+    }
+
     override fun onAnchorExpansionChanged(selector: String, extraHeightCss: Float) {
+        // setSpacer remeasures the tracked blocks. Commit the full SVG payload
+        // once via onDocumentModified on release, not on every drag sample.
         webAnchorBridge.setDomSpacerHeight(binding.inkWebView, selector, extraHeightCss)
-        scheduleDomInkSync(immediate = false)
     }
 
     // FloatingInkToolbar.Listener
